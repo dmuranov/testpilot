@@ -391,8 +391,11 @@ async function learn() {
         if (ev.phase === 'done') { endLive(); if (live) live.textContent = 'done'; step('learned'); return afterLearn(); }
       }
     }
-    if (st.appId) return afterLearn();
-    learnFailed('The crawl stopped without finishing.', null);
+    // The stream ended with no "done": the look was cut off (a server restart,
+    // a dropped connection). Do not offer tests on a half-seen app as if it
+    // were finished (2026-12-17: it said "I could not see much to suggest").
+    endLive();
+    learnFailed('My look around your app was cut off before it finished. This is on our side, not your app.', null);
   } catch (e) { learnFailed(netErr(e), null); }
 }
 function learnFailed(msg, next) {
