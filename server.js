@@ -10347,6 +10347,11 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
         // explicit "this had zero effect" instruction) — force the stop instead
         // of trusting the model to keep choosing to comply.
         if (frozenScreenRepeats >= 5) {
+          // The chat tells the owner in plain words where it stopped (see
+          // summary.stuckAt) — 2026-12-17 Shopify demo: the shop sends Check Out
+          // back to the cart, and the client read "byte-for-byte identical
+          // screenshot ... headless browser".
+          result.frozenAt = String(action.target || action.field || '').slice(0, 120) || null;
           forceBlockedDoneReason = `BLOCKED — "${action.target || action.field || '(the last control acted on)'}" produced a byte-for-byte identical screenshot across ${frozenScreenRepeats} consecutive actions. This control is not responding in this environment (headless browser); this may be an app-side or environment-side issue, not a scenario-following failure. Stopping here rather than continuing to retry.`;
         }
       }
@@ -10732,6 +10737,8 @@ Then the JSON action object on the next line.`;
       if (doneCalled && lastTwo.length === 2 && lastTwo.every(s => s.action === 'click' && /NOTHING on the page changed/.test(s.outcome || ''))) {
         result.summary.stuckAt = String(lastTwo[1].target || '').slice(0, 120);
       }
+      // Stopped because one control left the screen frozen 5 times in a row.
+      if (!result.summary.stuckAt && result.frozenAt) result.summary.stuckAt = result.frozenAt;
     }
     result.status = result.summary.stuckAt && bugs === 0 ? 'incomplete'
       : blockedDone && bugs === 0 ? 'blocked'
