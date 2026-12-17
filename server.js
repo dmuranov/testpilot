@@ -12280,6 +12280,7 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
     const base = new URL(appKnowledge.url);
     const paths = Object.keys(appKnowledge.pages || {}).filter(p => !p.includes('::')).slice(0, MAX_PAGES);
     const targets = paths.length ? paths : ['/'];
+    const seenControls = new Set();
 
     for (const path of targets) {
       if (checked >= MAX_TOTAL || Date.now() > DEADLINE) break;
@@ -12299,6 +12300,15 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
 
       for (const item of inventory) {
         if (checked >= MAX_TOTAL || Date.now() > DEADLINE) break;
+        // The same control on the same document is checked once. Anchors
+        // like /docs/#/Users and /docs/#/Notes are one page: a Swagger page
+        // had 22 of them with the same 30 controls, and the check spent 20+
+        // minutes re-clicking them (2026-12-17).
+        {
+          const ck = url.split('#')[0] + '::' + item.kind + '::' + item.label + '::' + (item.href || '');
+          if (seenControls.has(ck)) continue;
+          seenControls.add(ck);
+        }
 
         // ── Destructive? Stop and ask a human. ──────────────────────────
         // An unnamed control cannot be judged by its words, and this sweep
