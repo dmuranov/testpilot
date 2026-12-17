@@ -6126,8 +6126,11 @@ App description: ${appKnowledge.description || '(none)'}`;
     // hamburger, the nav was already visible and nothing happens.
     try {
       const hamburgerSelectors = [
-        '[aria-label*="menu" i]:not([aria-label*="user" i])',
-        '[aria-label*="navigation" i]',
+        // Buttons only: a <nav aria-label="Main navigation"> is the whole bar,
+        // and clicking its middle opened a link (2026-12-17 expandtesting:
+        // the first look then mapped the API docs instead of the home page).
+        ':is(button, [role="button"])[aria-label*="menu" i]:not([aria-label*="user" i])',
+        ':is(button, [role="button"])[aria-label*="navigation" i]',
         'button[aria-expanded="false"][aria-controls]',
         'button:has(svg[class*="menu" i])',
         '[data-testid*="menu" i]:not([data-testid*="user" i])',
@@ -6137,8 +6140,15 @@ App description: ${appKnowledge.description || '(none)'}`;
       for (const sel of hamburgerSelectors) {
         const el = page.locator(sel).first();
         if (await el.isVisible({ timeout: 600 }).catch(() => false)) {
+          const beforeMenu = page.url();
           await el.click({ timeout: 1500 }).catch(() => {});
           await page.waitForTimeout(800);
+          // Opening a menu never leaves the page; if it did, go back.
+          if (page.url() !== beforeMenu) {
+            await page.goto(beforeMenu, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+            await page.waitForTimeout(1000);
+            break;
+          }
           onProgress?.({ phase: 'crawl', message: `  🍔 Expanded menu via ${sel}` });
           break;
         }
