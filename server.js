@@ -12122,12 +12122,18 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
   // one failing base44.app endpoint into 12 broken nav links.
   // A console error counts only when it comes from the app's own code, or when
   // it carries no source at all (a bare console.error the app itself wrote).
+  // A live connection (socket.io, websockets) closing or reconnecting while a
+  // click opens another page is the app tidying up, not a broken control
+  // (2026-12-17 expandtesting: "socket.io 400" and "WebSocket is already in
+  // CLOSING state" reported as 3 broken links).
+  const SOCKET_NOISE = /(WebSocket is already in CLOSING or CLOSED|WebSocket connection to .* failed|\/socket\.io\/|\/sockjs\/|[?&]transport=(polling|websocket))/i;
   page.on('console', (m) => {
     try {
       if (m.type() !== 'error' || diag.console.length >= 300) return;
       let src = '';
       try { const loc = m.location(); src = (loc && loc.url) || ''; } catch {}
       if (src && !firstParty(src)) return;
+      if (SOCKET_NOISE.test(String(m.text()))) return;
       diag.console.push(String(m.text()).slice(0, 250));
     } catch {}
   });
@@ -12144,10 +12150,11 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
       // Only a request that failed to even REACH the server (DNS, refused,
       // timeout, TLS) is real evidence something's wrong.
       if ((r.failure()?.errorText || '') === 'net::ERR_ABORTED') return;
+      if (SOCKET_NOISE.test(r.url())) return;
       if (firstParty(r.url()) && diag.failed.length < 300) diag.failed.push(r.url().slice(0, 200));
     } catch {}
   });
-  page.on('response', (r) => { try { if (r.status() >= 400 && firstParty(r.url()) && diag.http.length < 300) diag.http.push(r.status() + ' ' + r.url().slice(0, 180)); } catch {} });
+  page.on('response', (r) => { try { if (r.status() >= 400 && firstParty(r.url()) && !SOCKET_NOISE.test(r.url()) && diag.http.length < 300) diag.http.push(r.status() + ' ' + r.url().slice(0, 180)); } catch {} });
   // A target="_blank" link opens a NEW tab, so the page under test never
   // changes and an honest link looked dead. Count what the context opens —
   // and close it immediately: one leaked tab per external link is how a sweep
@@ -12746,7 +12753,10 @@ app.post('/api/sweep/:id/confirm', (req, res) => {
   if (!rep) return res.status(404).json({ error: 'Not found' });
   if (rep.userEmail && rep.userEmail !== requesterEmail(req)) return res.status(403).json({ error: 'Forbidden' });
   const p = pendingConfirms.get(req.params.id);
-  if (!p) return res.status(404).json({ error: 'This check is not waiting for an answer.' });
+  // An answer that arrives after the question timed out (or a double click) is
+  // not an error: the check already skipped that control. A 404 here made the
+  // page's error watcher pop "Something went wrong here" (2026-12-17).
+  if (!p) return res.json({ ok: true, late: true });
   clearTimeout(p.timer);
   pendingConfirms.delete(req.params.id);
   p.resolve({ allow: req.body?.allow === true, remember: req.body?.remember === true });
