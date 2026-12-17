@@ -355,6 +355,14 @@ function gotCreds() {
   learn();
 }
 
+// Progress lines are written for us (model names, internal steps). The client
+// reads plain words (2026-12-17: "Opus rescue complete ... Sonnet will execute").
+function liveText(m) {
+  const s = String(m || '');
+  if (/\b(opus|sonnet|haiku|claude-|chars of guidance|tokens?\b|rescue|reflection)\b/i.test(s)) return 'Thinking about what to try next…';
+  return s.slice(0, 140);
+}
+
 // ── 6. crawl ──────────────────────────────────────────────
 async function learn() {
   setReply('<div class="muted">Looking around your app… this takes about two minutes.</div>');
@@ -374,7 +382,7 @@ async function learn() {
         let ev; try { ev = JSON.parse(line.slice(6)); } catch { continue; }
         if (ev.appId) st.appId = ev.appId;
         if (liveEvent(ev, st.appId)) continue;
-        if (ev.message && live) live.textContent = String(ev.message).slice(0, 140);
+        if (ev.message && live) live.textContent = liveText(ev.message);
         if (ev.phase === 'error') {
           endLive();
           try { window.tpReportSignal && window.tpReportSignal({ type: 'stream_error', name: ev.category || 'unknown', message: ev.message, path: '/api/learn' }); } catch (e) {}
@@ -934,7 +942,11 @@ function securityReport(d) {
 // saved one. Paid runs go on the client's key (asked once, here in the chat).
 // kind: 'journey' (default), 'checkout' (stops before paying) or 'multirole'
 // (account 1 + account 2, one report).
+// A journey that buys or pays runs with the stop-before-payment guard, whoever
+// wrote it (2026-12-17: the "Buy a product" suggestion ran as a plain journey).
+const PURCHASE_WORDS = /\b(checkout|check out|add(ed)? to (the )?(cart|bag|basket)|pay|payment|purchase|buy|place (an |the |my )?order)\b/i;
 async function run(scenario, kind = 'journey') {
+  if (kind === 'journey' && PURCHASE_WORDS.test(String(scenario || ''))) kind = 'checkout';
   st.lastScenario = scenario; st.lastKind = kind;
   if (needLogin(() => run(scenario, kind))) return;
   const freeRun = !paid() && !onerun() && !st.freeUsed;
@@ -988,7 +1000,7 @@ function stream(testId, live) {
     let ev; try { ev = JSON.parse(e.data); } catch { return; }
     if (ev.type === 'heartbeat') return;
     if (liveEvent(ev, testId)) return;
-    if (ev.message && live) live.textContent = String(ev.message).slice(0, 140);
+    if (ev.message && live) live.textContent = liveText(ev.message);
     if (ev.type === 'summary' || ev.type === 'done' || ev.type === 'complete' || ev.type === 'error') { es.close(); finish(); }   // an error ends the run too: the report reads it from the result
   };
   es.onerror = async () => {
@@ -1037,7 +1049,7 @@ async function clickEverything() {
     if (ev.type === 'heartbeat') return;
     if (liveEvent(ev, sweepId)) return;
     if (ev.type === 'awaiting_confirm') return askSweepConfirm(sweepId, ev);
-    if (ev.message && live) live.textContent = String(ev.message).slice(0, 140);
+    if (ev.message && live) live.textContent = liveText(ev.message);
     if (ev.type === 'done') finish();
   };
   es.onerror = async () => {
@@ -1120,6 +1132,11 @@ async function report(testId) {
   step('report', r.status || '');
   const bugs = Array.isArray(r.bugs) ? r.bugs : [];
   const status = r.status || '';
+  // Stuck on a click that did nothing: neither a pass nor a proven bug.
+  if (!bugs.length && r.summary && r.summary.stuckAt) {
+    say(`<p><b>I could not finish this test.</b> I got as far as <b>${esc(r.summary.stuckAt)}</b>: I clicked it twice and nothing on the page changed, so I could not check the rest.</p><p>Try that step yourself. If nothing happens for you either, that is a problem in your app; if it works for you, tell me and I will look at what I did wrong.</p>`, 'err');
+    return paid() ? whatNext(r, false) : upsell(false);
+  }
   // completed_with_unverified is a pass too: the flow worked, one check could not
   // be fully confirmed (it used to read as "stopped before a verdict").
   if (!bugs.length && ['completed', 'completed_with_unverified'].includes(status)) {
@@ -1179,8 +1196,15 @@ function whatNext(r, clean) {
   // Keep watching reruns a journey unattended: not a checkout (it nears a real
   // payment) and not two accounts at once.
   if (clean && (st.lastKind || 'journey') === 'journey') {
-    const month = r.costEur ? `about €${Math.max(0.01, r.costEur * 30).toFixed(2)}/month on your Claude key` : 'usually €3–€15/month on your Claude key';
-    items.push({ label: 'Keep watching it daily', desc: `I rerun it every day and only message you when it breaks, with the fix. ${month}.`, act: keepWatching });
+    // Watching must cost less than the plan: daily while that is under €5 a
+    // month on their key, otherwise weekly (2026-12-17: daily was quoted at
+    // €15.69/month, more than the €15 plan itself).
+    const daily = r.costEur ? r.costEur * 30 : null;
+    st.watchHours = daily !== null && daily > 5 ? 168 : 24;
+    const often = st.watchHours === 24 ? 'daily' : 'weekly';
+    const perMonth = r.costEur ? (st.watchHours === 24 ? daily : r.costEur * 4.3) : null;
+    const month = perMonth !== null ? `about €${Math.max(0.01, perMonth).toFixed(2)}/month on your Claude key` : 'usually €1–€5/month on your Claude key';
+    items.push({ label: `Keep watching it ${often}`, desc: `I rerun it ${st.watchHours === 24 ? 'every day' : 'once a week'} and only message you when it breaks, with the fix. ${month}.`, act: keepWatching });
   }
   items.push({ label: 'Test something else', desc: '', act: showChoices });
   items.push({ label: 'Another app', desc: '', act: welcomeBack });
@@ -1197,8 +1221,9 @@ async function keepWatching() {
     });
   }
   try {
-    const { res, data } = await postJson('/api/schedules', { appId: st.appId, scenario: st.lastScenario, intervalHours: 24, apiKey: claudeKey(), useSavedLogin: !!st.savedLogin || undefined });
-    if (res.ok) say('<p>👀 Watching it daily. You only hear from me if it breaks, with the fix ready to paste.</p>');
+    const hours = st.watchHours || 24;
+    const { res, data } = await postJson('/api/schedules', { appId: st.appId, scenario: st.lastScenario, intervalHours: hours, apiKey: claudeKey(), useSavedLogin: !!st.savedLogin || undefined });
+    if (res.ok) say(`<p>👀 Watching it ${hours === 24 ? 'daily' : 'weekly'}. You only hear from me if it breaks, with the fix ready to paste.</p>`);
     else say(`<p>${esc(data.error || 'I could not set that up.')}</p>`, 'err');
   } catch (e) { say('<p>' + esc(netErr(e)) + '</p>', 'err'); }
   menu('<p>What next?</p>', [
