@@ -5790,7 +5790,14 @@ App description: ${appKnowledge.description || '(none)'}`;
     // (2026-12-17 practice.expandtesting.com) hung the whole first look for
     // over 8 minutes with nothing in the log. Past the limit the dropdown is
     // recorded as unprobed and the crawl moves on.
+    // At most 5 probes per page: an API docs page had 17 dropdowns all named
+    // "dropdown", and probing each one took about 4 minutes on one screen.
+    const probesPerPage = new Map();
     async function probeDropdown(dd) {
+      let route = ''; try { route = routeKey(page.url()); } catch {}
+      const done = probesPerPage.get(route) || 0;
+      if (done >= 5) return { ...dd, probed: false, probeError: 'skipped: more than 5 dropdowns on this page' };
+      probesPerPage.set(route, done + 1);
       let timer;
       const limit = new Promise((resolve) => { timer = setTimeout(() => resolve({ ...dd, probed: false, probeError: 'timed out after 20 s' }), 20_000); });
       const out = await Promise.race([probeDropdownRaw(dd), limit]);
@@ -11266,9 +11273,11 @@ app.post('/api/learn', watchOnboarding('crawl', (req) => ({ email: onboardingEma
     const crawlStart = (() => { try { return liveLandedUrl && normalizeAppUrl(liveLandedUrl).normalized === norm.normalized ? liveLandedUrl : norm.navigable; } catch { return norm.navigable; } })();
     // An overall limit: a crawl that hangs (2026-12-17: one stopped after a
     // dropdown probe and the chat spun for 8+ minutes) ends with a plain
-    // message and a Try again, instead of a spinner that never stops.
+    // message and a Try again, instead of a spinner that never stops. Set
+    // above crawlApp's own 15-minute cap, which ends a slow crawl neatly with
+    // what it saw: this limit is only for a crawl that never returns.
     let crawlTimer, crawlTimedOut = false;
-    const crawlLimit = new Promise((_, reject) => { crawlTimer = setTimeout(() => { crawlTimedOut = true; const err = new Error('Looking around your app took too long (over 10 minutes) and I stopped. This is on our side. Press Try again; if it happens twice, we will look at it.'); err.category = 'tool_limitation'; reject(err); }, 10 * 60_000); });
+    const crawlLimit = new Promise((_, reject) => { crawlTimer = setTimeout(() => { crawlTimedOut = true; const err = new Error('Looking around your app took too long (over 17 minutes) and I stopped. This is on our side. Press Try again; if it happens twice, we will look at it.'); err.category = 'tool_limitation'; reject(err); }, 17 * 60_000); });
     try {
       await Promise.race([crawlApp(appId, crawlStart, { email, password, sessionState: learnSessionState }, description, effectiveApiKey, (progress) => {
         if (!crawlTimedOut) res.write(`data: ${JSON.stringify(progress)}\n\n`);
