@@ -5294,6 +5294,11 @@ async function crawlApp(appId, url, credentials, description, apiKey, onProgress
   // storageState if provided, so SSO/MFA/CAPTCHA-walled apps can be crawled.
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, ...(credentials?.sessionState ? { storageState: credentials.sessionState } : {}) });
   const page = await context.newPage();
+  // Lookups fail fast: with Playwright's 30 s default, a page of styled links
+  // that are not <button>s made the first look wait 30 s per label (2026-12-17
+  // expandtesting: 'Probing dropdown' sat for many minutes). Navigation keeps 60 s.
+  page.setDefaultTimeout(8000);
+  page.setDefaultNavigationTimeout(60000);
   // Cookies/localStorage came from newContext's storageState above — IndexedDB
   // (Firebase Auth and similar) needs its own restore path; see
   // indexedDBRestoreData's comment for why this exists at all.
@@ -5892,7 +5897,7 @@ App description: ${appKnowledge.description || '(none)'}`;
         for (const btn of pageKnow.buttons) {
           if (btn.disabled) continue;
           // Check type=submit first (most reliable signal, works in any language)
-          const isSubmit = await page.locator(`button:has-text("${btn.label}")`).first().getAttribute('type').catch(() => null);
+          const isSubmit = await page.locator(`button:has-text("${btn.label}")`).first().getAttribute('type', { timeout: 1000 }).catch(() => null);
           if (isSubmit === 'submit') { submitButton = btn.label; break; }
         }
         // Fallback: last non-disabled, non-tiny button (submit buttons are usually last in DOM)
@@ -6609,7 +6614,7 @@ App description: ${appKnowledge.description || '(none)'}`;
               // Find submit button
               for (const sbtn of subKnow.buttons) {
                 if (sbtn.disabled) continue;
-                const isSubmit = await page.locator(`button:has-text("${sbtn.label}")`).first().getAttribute('type').catch(() => null);
+                const isSubmit = await page.locator(`button:has-text("${sbtn.label}")`).first().getAttribute('type', { timeout: 1000 }).catch(() => null);
                 if (isSubmit === 'submit') {
                   appKnowledge.formRecipes[obs.path].submitButton = sbtn.label;
                   break;
