@@ -3921,9 +3921,32 @@ function __domSnapshot() {
 
   for (const node of document.querySelectorAll('a[href]')) {
     if (!vis(node)) continue;
-    const text = (node.textContent || '').trim().substring(0, 80);
+    // Icon-only links (a cart icon with title="Add to Cart") have no text:
+    // name them by aria-label / title / image alt, as a person reads them.
+    const img = node.querySelector('img[alt]');
+    const text = ((node.textContent || '').replace(/\s+/g, ' ').trim()
+      || (node.getAttribute('aria-label') || node.getAttribute('title') || (img && img.getAttribute('alt')) || '').trim()).substring(0, 80);
     const href = node.getAttribute('href') || '';
     if (text && href) out.links.push({ text, href });
+  }
+
+  // Styled clickables that are not <button>/<a> (a div "Add to cart" with a
+  // btn class or an onclick): seen on real shops (2026-12-17, bstackdemo), so
+  // the crawl reported a shop with no way to buy.
+  {
+    const seenLabels = new Set(out.buttons.map((b) => b.label));
+    let added = 0;
+    for (const node of document.querySelectorAll('[class*="btn" i], [class*="button" i], [onclick]')) {
+      if (added >= 60) break;
+      if (!vis(node) || node.matches('button, [role="button"], input, a[href], select, textarea')) continue;
+      if (node.closest('button, a[href], [role="button"]')) continue;   // part of one already captured
+      const clone = node.cloneNode(true);
+      clone.querySelectorAll(ICON_SEL).forEach((n) => n.remove());
+      const label = ((clone.textContent || '').replace(/\s+/g, ' ').trim() || (node.getAttribute('aria-label') || node.getAttribute('title') || '').trim());
+      if (!label || label.length >= 40 || seenLabels.has(label)) continue;
+      seenLabels.add(label); added++;
+      out.buttons.push({ label, disabled: false, inNav: !!node.closest('nav, [role="navigation"]'), locator: `text="${label.substring(0, 50).replace(/"/g, '\\"')}"` });
+    }
   }
 
   for (const node of document.querySelectorAll('[aria-haspopup], [aria-expanded], button[class*="select"], button[class*="combo"]')) {
@@ -11720,6 +11743,9 @@ function emitSweep(sweepId, event) {
 // the full wait — skipping those by default is the safe outcome anyway, but
 // the human deserves the time to answer.
 const UNNAMED_CONFIRM_MS = 45 * 1000;
+// A commit/delete question nobody answers within this time: not clicked, and
+// the check stops asking that kind of question (see commitAutoSkip).
+const COMMIT_CONFIRM_MS = 90 * 1000;
 function awaitSweepConfirmation(sweepId, { timeoutMs = 10 * 60 * 1000 } = {}) {
   return new Promise((resolve) => {
     const prev = pendingConfirms.get(sweepId);
@@ -11738,7 +11764,7 @@ const SWEEP_DESTRUCTIVE_RE = /\b(delete|remove|borrar|elimina|eliminar|suprim|l[
 // Commits something outward or irreversible. A deleted record can be restored
 // from a backup; an email sent to a real customer cannot be unsent, and a
 // published post cannot be unseen. These deserve the same question.
-const SWEEP_COMMIT_RE = /\b(save|guardar|speichern|salvar|enregistrer|send|enviar|publish|publicar|post\b|share|compartir|submit|enviar formulario|confirm|confirmar|pay|pagar|checkout|purchase|order\b|subscribe|invite|invitar|approve|aprobar|reject|rechazar|assign|asignar|finalizar|complete order|place order|book\b|reservar|schedule\b|notify|notificar|export(ar|aci[oó]n|ing)?|import(ar|aci[oó]n|ing)?|accept|aceptar|apply|aplicar|update|actualizar)\b/i;
+const SWEEP_COMMIT_RE = /\b(save|guardar|speichern|salvar|enregistrer|send|enviar|publish|publicar|post\b|share|compartir|submit|enviar formulario|confirm|confirmar|pay|pagar|checkout|purchase|order\b|subscribe|invite|invitar|approve|aprobar|reject|rechazar|assign|asignar|finalizar|complete order|place order|book(?=\s*$|\s+(now|a|an|this|your|my|it|online|today|table|appointment|room|ticket|slot|session|class|visit|tour|demo|call)\b)|reservar|schedule\b|notify|notificar|export(ar|aci[oó]n|ing)?|import(ar|aci[oó]n|ing)?|accept|aceptar|apply|aplicar|update|actualizar)\b/i;
 
 // Glyphs that mean "destroy" on their own, in every app that has ever shipped.
 // Signing out is not destructive, it is TERMINAL: the session dies, and every
@@ -11919,7 +11945,9 @@ const SWEEP_INVENTORY = `(() => {
         .filter((o) => o.value !== '')
         .slice(0, 12);
     }
-    out.push({ kind, label, selector, named, options });
+    const linkEl = el.closest('a[href]');
+    const href = linkEl ? linkEl.href : null;
+    out.push({ kind, label, selector, named, options, href });
     if (out.length >= 40) break;
   }
   return out;
@@ -12227,9 +12255,11 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
           let allow, source = 'asked';
           if (remembered && typeof remembered.allow === 'boolean') {
             allow = remembered.allow; source = 'remembered';
-          } else if (gate === 'unnamed' && report.unnamedAutoSkip) {
-            // One unanswered unlabelled question per check; the rest are skipped
-            // without asking, so an unattended check keeps moving.
+          } else if ((gate === 'unnamed' && report.unnamedAutoSkip) || (gate !== 'unnamed' && report.commitAutoSkip)) {
+            // One unanswered question of each kind per check; the rest are
+            // skipped without asking, so an unattended check keeps moving
+            // (2026-12-17: commit questions waited 10 minutes each while the
+            // page said "you can leave this tab open").
             allow = false; source = 'no answer earlier, skipped without asking';
           } else {
             emitSweep(sweepId, {
@@ -12244,7 +12274,7 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
                 ? `There is a control on ${path} with no label — an icon-only button (${item.selector}). I cannot tell what it does from the outside, and it could be a delete. Click it?`
                 : `Should I click "${item.label}" on ${path}? This looks like it commits something for real — it could send an email, publish, order or approve on your live app, and TestPilot cannot take that back.`,
             });
-            const answer = await awaitSweepConfirmation(sweepId, { timeoutMs: gate === 'unnamed' ? UNNAMED_CONFIRM_MS : undefined });
+            const answer = await awaitSweepConfirmation(sweepId, { timeoutMs: gate === 'unnamed' ? UNNAMED_CONFIRM_MS : COMMIT_CONFIRM_MS });
             allow = !!answer.allow;
             if (answer.remember) {
               sweepDecisions[appKnowledge.appId] = sweepDecisions[appKnowledge.appId] || {};
@@ -12256,6 +12286,7 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
             if (answer.timedOut) {
               source = 'no answer';
               if (gate === 'unnamed') report.unnamedAutoSkip = true;
+              else report.commitAutoSkip = true;
             }
           }
           if (!allow) {
@@ -12375,6 +12406,15 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
           const errs2 = errSince(eB2);
           if (errs2.console.length || errs2.http.length) { verdict = 'broken'; detail = `console/network error on retry: ${(errs2.http[0] || errs2.console[0] || '').slice(0, 120)}`; }
           else if (after2 && after2 !== before) { verdict = 'works'; detail = 'Responded on the second click'; }
+          else if (item.href && /^https?:/i.test(item.href)) {
+            // A link knows where it goes. Same page (a logo on the home page):
+            // nothing to change, that is correct. Elsewhere: the click did not
+            // land (an ad or overlay on top of it) — our problem to say, not a
+            // broken app (2026-12-17 demoqa: 8 working links reported dead).
+            const bareUrl = (u) => String(u || '').split('#')[0].replace(/\/+$/, '');
+            if (bareUrl(item.href) === bareUrl(page.url())) { verdict = 'works'; detail = 'Links to the page you are already on'; }
+            else { verdict = 'unreachable'; detail = `It links to ${item.href}, but my click did not open it — something on the page may be covering it. Worth one click yourself.`; }
+          }
           else { verdict = 'no_effect'; detail = 'Clicked twice, nothing on the page changed. May be correct (e.g. a link to the page you are already on) — worth an eye.'; }
         } else {
           verdict = 'works';
@@ -13076,8 +13116,11 @@ app.post('/api/test/flow', async (req, res) => {
     if (willQueue) emitStep(testId, { type: 'info', message: '▶ A runner just freed up — starting your flow test now…' });
     try {
       const flowCreds = { email, password, allowReplay: true, ownerEmail: user.email, ownerUserId: user.userId, sessionState, indexedDB: flowIndexedDB, liveOffers: req.body?.liveOffers === true, testType: 'flow_e2e', paymentMode };
+      // A checkout that passed with 3 items in the cart when the test added one
+      // (2026-12-17): quantities are part of what the client asked to check.
+      const flowScenario = `${scenario}\n\nRules for this checkout: add each item ONCE (one click on its add-to-cart). Open the cart with a single click. When you check the cart or order summary, the quantity of each item must equal what you added; if it is different, that is a problem to report, not a pass. Say whether you think the extra came from your own clicks or from the app.`;
       await runWithOurSideRetry(testId, appId, user.email,
-        (quietError) => runAgentTest(testId, appKnowledge, scenario, { ...flowCreds, quietError }, effectiveApiKey));
+        (quietError) => runAgentTest(testId, appKnowledge, flowScenario, { ...flowCreds, quietError }, effectiveApiKey));
       const _r = testResults.get(testId);
       const _flowCharged = _r && ['completed', 'completed_with_bugs', 'completed_with_unverified'].includes(_r.status);
       if (_flowCredit.reserved && !_flowCharged) refundRunCredit(user.email);
@@ -13257,9 +13300,29 @@ app.post('/api/v1/apps/:appId/scenarios/suggest', async (req, res) => {
 
   const candidates = [];
 
+  // Source 0: a shop. Seen on any page: an "add to cart/bag/basket" button.
+  // The test a shop owner wants first is a customer buying something, so it
+  // leads the list (2026-12-17: two shops were offered "Create new
+  // storefront" / "Create new user session" instead).
+  const ADD_TO_CART = /\badd(ed)?\s+to\s+(the\s+)?(cart|bag|basket|trolley)\b|\bbuy\s+now\b|\ba[ñn]adir\s+al\s+carrito\b/i;
+  const CART_LINK = /^\s*(checkout|check out|cart|basket|shopping (cart|bag)|my cart|carrito)\s*$/i;
+  const isShop = Object.values(map.pages || {}).some((p) => [...(p?.buttons || []), ...(p?.links || [])]
+    .some((b) => { const t = String(b?.text || b?.label || b?.name || b || ''); return ADD_TO_CART.test(t) || CART_LINK.test(t); }));
+  if (isShop) {
+    candidates.push({
+      name: 'Buy a product',
+      description: 'Add a product to the cart, open the cart and go to checkout. Check the cart shows that one product with the right price and total. Stop before paying.',
+      steps: [],
+      source: 'ai_suggested',
+    });
+  }
+  // Crawled without a login: the visitor is a customer, who cannot create the
+  // app's own records (products, storefronts, sessions). No "Create new X".
+  const publicCrawl = loginRequiredFromFlow(map.loginFlow) !== true;
+
   // Source 1: AI summary sections (when JSON parse succeeded and gave us
   // structured entities)
-  const sections = Array.isArray(map.summary?.sections) ? map.summary.sections : [];
+  const sections = publicCrawl ? [] : (Array.isArray(map.summary?.sections) ? map.summary.sections : []);
   // The summary writes a placeholder ("unknown", "none"…) when a section has
   // nothing to create (a shop page, a landing page). No create test for those:
   // "Create new unknown" reads as broken.

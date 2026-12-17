@@ -412,6 +412,7 @@ async function loadPicks() {
 let numberHandler = null, menuSeq = 0;
 function menu(title, items, extra) {
   st.menu = items; st.menuTitle = String(title || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  st.onLink = null;   // only the app list takes a pasted link (welcomeBack sets it after this)
   const seq = ++menuSeq;
   // Older lists stay readable but no longer answer: their numbers belong to them.
   document.querySelectorAll('.choices button.choice').forEach((b) => { b.disabled = true; });
@@ -434,6 +435,7 @@ async function gotNumber() {
     return choose(n);
   }
   if (!numberHandler) return;
+  if (st.onLink && !/\s/.test(raw) && /[a-z0-9-]\.[a-z]{2,}/i.test(raw)) { box.value = ''; return st.onLink(raw); }
   // Words instead of a number: which item do they mean, or what are they asking?
   const seq = menuSeq, items = st.menu;
   me(raw); box.value = '';
@@ -554,6 +556,18 @@ async function welcomeBack(fromNav) {
     ...st.apps.map((a) => ({ label: hostOf(a.url), desc: a.url, act: () => openApp(a) })),
     { label: 'Another app', desc: 'Add a new one', act: newApp },
   ]);
+  // A link pasted here is the answer: open it if it is on the list, otherwise
+  // start on it as a new app. (2026-12-17: the chat asked "would you like to
+  // test it?" and then did not understand "yes".)
+  st.onLink = (v) => {
+    const host = hostOf(/^https?:\/\//i.test(v) ? v : 'https://' + v).replace(/^www\./, '');
+    const known = st.apps.find((a) => hostOf(a.url).replace(/^www\./, '') === host);
+    lockMenus();
+    if (known) { me(v); return openApp(known); }
+    resetApp();
+    setReply(`<div class="row"><input id="in" type="url" value="${esc(v)}"><button onclick="gotUrl()">Send</button></div>`);
+    return gotUrl();
+  };
 }
 // Everything that belongs to one app, reset before another is opened or added.
 function resetApp() {
