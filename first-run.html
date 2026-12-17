@@ -1150,7 +1150,7 @@ async function report(testId) {
   const status = r.status || '';
   // Stuck on a click that did nothing: neither a pass nor a proven bug.
   if (!bugs.length && r.summary && r.summary.stuckAt) {
-    say(`<p><b>I could not finish this test.</b> I got as far as <b>${esc(r.summary.stuckAt)}</b>: I clicked it twice and nothing on the page changed, so I could not check the rest.</p><p>Try that step yourself. If nothing happens for you either, that is a problem in your app; if it works for you, tell me and I will look at what I did wrong.</p>`, 'err');
+    say(`<p><b>I could not finish this test.</b> I got as far as <b>${esc(r.summary.stuckAt)}</b>: I clicked it more than once and the page stayed the same, so I could not check the rest.</p><p>Try that step yourself. If nothing happens for you either, that is a problem in your app; if it works for you, tell me and I will look at what I did wrong.</p>`, 'err');
     return paid() ? whatNext(r, false) : upsell(false);
   }
   // completed_with_unverified is a pass too: the flow worked, one check could not
