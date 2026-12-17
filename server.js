@@ -11816,7 +11816,9 @@ function awaitSweepConfirmation(sweepId, { timeoutMs = 10 * 60 * 1000 } = {}) {
     const prev = pendingConfirms.get(sweepId);
     if (prev) { clearTimeout(prev.timer); pendingConfirms.delete(sweepId); prev.resolve({ allow: false, timedOut: true }); }
     // Timing out means "do not touch it" — never destroy data because nobody answered.
-    const timer = setTimeout(() => { pendingConfirms.delete(sweepId); resolve({ allow: false, timedOut: true }); }, timeoutMs);
+    // The chat closes the question it showed, so it does not sit there with
+    // live buttons after the check has moved on (2026-12-17).
+    const timer = setTimeout(() => { pendingConfirms.delete(sweepId); try { emitSweep(sweepId, { type: 'confirm_timeout' }); } catch {} resolve({ allow: false, timedOut: true }); }, timeoutMs);
     pendingConfirms.set(sweepId, { resolve, timer });
   });
 }
@@ -11920,8 +11922,13 @@ const SWEEP_INVENTORY = `(() => {
   };
   const isControl = (e) => isSemantic(e) || looksClickable(e);
 
+  // Ads are not the owner's app: a click on one either goes nowhere we can see
+  // or leaves the site, and either way the owner cannot "fix" it (2026-12-17
+  // expandtesting: Google related-search entries reported as "does nothing").
+  const AD = 'ins.adsbygoogle, .adsbygoogle, [id^="aswift_"], [id^="google_ads"], .google-auto-placed, [data-ad-slot], [data-ad-client], [data-google-query-id], [class*="google-anno"]';
+  const inAd = (e) => { try { return !!e.closest(AD); } catch (x) { return false; } };
   const all = Array.prototype.slice.call(document.querySelectorAll('body *'));
-  const candidates = all.filter((e) => vis(e) && isControl(e));
+  const candidates = all.filter((e) => vis(e) && isControl(e) && !inAd(e));
 
   const hasSemanticAncestor = (e) => {
     let n = e.parentElement;
@@ -11974,8 +11981,12 @@ const SWEEP_INVENTORY = `(() => {
       if (!label) { const row = el.closest('li, tr, [role="listitem"], [role="row"]'); if (row) { const t = clean(row.innerText || row.textContent); if (t && t.length < 120) label = t; } }
     }
     if (kind === 'select' && !label) label = clean(el.getAttribute('name') || el.getAttribute('id') || '') || '(dropdown)';
-    if (!label && kind !== 'select') label = clean(el.textContent);
+    // innerText, not textContent: an inline SVG logo carries a <style> block,
+    // and textContent made its name ".logo_small_svg__cls-2{fill:#fff}...".
+    if (!label && kind !== 'select') label = clean(el.innerText || el.textContent);
+    if (/\\{[^}]*:[^}]*\\}/.test(label)) label = '';
     if (!label) { const img = el.querySelector && el.querySelector('img[alt]'); if (img) label = clean(img.getAttribute('alt')); }
+    if (!label && kind === 'link') { try { const h = el.getAttribute('href'); if (h && h !== '#') label = 'Link to ' + (new URL(h, location.href).pathname || '/'); } catch (x) {} }
     if (!label && el.value && kind !== 'toggle' && kind !== 'select') label = clean(el.value);
     if (label.length > 60) label = label.slice(0, 60);
 
@@ -12481,6 +12492,13 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
           const errs2 = errSince(eB2);
           if (errs2.console.length || errs2.http.length) { verdict = 'broken'; detail = `console/network error on retry: ${(errs2.http[0] || errs2.console[0] || '').slice(0, 120)}`; }
           else if (after2 && after2 !== before) { verdict = 'works'; detail = 'Responded on the second click'; }
+          // Links that hand off to another app on the visitor's device.
+          else if (item.href && /^(mailto|tel|sms):/i.test(item.href)) { verdict = 'works'; detail = 'Opens the visitor’s email or phone app, which a browser check cannot see'; }
+          // Controls whose effect is not on the page: copying, switching the
+          // colour theme, sharing, printing, a plain dropdown choice. "Does
+          // nothing" would be a false alarm, so they are listed as not judged
+          // (2026-12-17 Swagger page: copy, dark mode and Schemes reported dead).
+          else if (item.kind === 'select' || /\b(copy|clipboard|dark|light|theme|mode|share|print|download|bookmark|favou?rite)\b/i.test(item.label || '')) { verdict = 'skipped'; detail = 'Its effect does not show on the page (copying, colours, a download or a choice), so I did not judge it'; }
           else if (item.href && /^https?:/i.test(item.href)) {
             // A link knows where it goes. Same page (a logo on the home page):
             // nothing to change, that is correct. Elsewhere: the click did not
@@ -13461,9 +13479,17 @@ app.post('/api/v1/apps/:appId/scenarios/suggest', async (req, res) => {
   // not something a person fills in and submits (2026-12-17: "Fill out Hand
   // Tools ... submit via Testing Guide"). It needs at least one field to type in.
   const TYPED = /^(text|email|password|tel|number|search|url|date|datetime-local|time|textarea)$/i;
-  for (const [recipePath, r] of recipes) {
+  for (let [recipePath, r] of recipes) {
     if (!r?.name) continue;
     if (!(r.fields || []).some((f) => TYPED.test(String(f.type || (f.tag === 'textarea' ? 'textarea' : 'text'))))) continue;
+    // API documentation pages (Swagger, Redoc) are for developers, not the
+    // app's customers, and a "submit" there can be a DELETE call (2026-12-17:
+    // "Fill out API Testing → Collapse operation ... submit via delete /notes/{id}").
+    if (/(api-docs|swagger|redoc|openapi|graphiql)/i.test(`${recipePath} ${r.name}`)) continue;
+    if (r.submitButton && SWEEP_DESTRUCTIVE_RE.test(r.submitButton)) continue;
+    // The crawl names a form by the clicks that reached it ("Contact → Send us
+    // a note"); the client reads only where it ends.
+    r = { ...r, name: String(r.name).split(' → ').pop() };
     const fieldList = (r.fields || []).slice(0, 8).map(f => f.label || f.placeholder || f.name || f.id).filter(Boolean).join(', ');
     candidates.push({
       name: `Fill out ${r.name}`,
