@@ -4262,6 +4262,7 @@ function streamSweep(sweepId) {
   const es = new EventSource(`${API}/api/sweep/${sweepId}/stream`);
   es.onmessage = async (ev) => {
     let d; try { d = JSON.parse(ev.data); } catch { return; }
+    if (d.type === 'heartbeat') return;
     if (d.type === 'awaiting_confirm') { showSweepConfirm(sweepId, d); return; }
     // 2FA and OAuth live-handoff — same events the learn/test streams handle
     // (showOAuthHandoffPrompt et al. are shared functions). Check Everything's

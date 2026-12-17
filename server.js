@@ -12336,7 +12336,7 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
               question: gate === 'destructive'
                 ? `Should I click "${item.label}" on ${path}? It may permanently delete real data in your app, and TestPilot cannot undo that.`
                 : gate === 'unnamed'
-                ? `There is a control on ${path} with no label — an icon-only button (${item.selector}). I cannot tell what it does from the outside, and it could be a delete. Click it?`
+                ? `There is a control on ${path} with no label — an icon-only button with no text on it. I cannot tell what it does from the outside, and it could be a delete. Click it?`
                 : `Should I click "${item.label}" on ${path}? This looks like it commits something for real — it could send an email, publish, order or approve on your live app, and TestPilot cannot take that back.`,
             });
             const answer = await awaitSweepConfirmation(sweepId, { timeoutMs: gate === 'unnamed' ? UNNAMED_CONFIRM_MS : COMMIT_CONFIRM_MS });
@@ -12691,7 +12691,13 @@ app.get('/api/sweep/:id/stream', (req, res) => {
   if (!sweepStreams.has(req.params.id)) sweepStreams.set(req.params.id, []);
   sweepStreams.get(req.params.id).push(res);
   for (const ev of rep.log) { try { res.write(`data: ${JSON.stringify(ev)}\n\n`); } catch {} }
+  // "Still working" every 30 s. While the check waits for the owner's answer
+  // or sits on a slow page it says nothing, and after 3 silent minutes the
+  // page's watcher took the run for dead and popped "Something went wrong
+  // here" mid-check (2026-12-17). The chat ignores type 'heartbeat'.
+  const beat = setInterval(() => { try { res.write(`data: ${JSON.stringify({ type: 'heartbeat' })}\n\n`); } catch {} }, 30_000);
   req.on('close', () => {
+    clearInterval(beat);
     const arr = sweepStreams.get(req.params.id) || [];
     const i = arr.indexOf(res);
     if (i >= 0) arr.splice(i, 1);
