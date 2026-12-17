@@ -5781,8 +5781,22 @@ App description: ${appKnowledge.description || '(none)'}`;
       }
     }
 
-    // Probe a dropdown — learn how it works by observing
+    // Probe a dropdown, with a time limit: one control that never answers
+    // (2026-12-17 practice.expandtesting.com) hung the whole first look for
+    // over 8 minutes with nothing in the log. Past the limit the dropdown is
+    // recorded as unprobed and the crawl moves on.
     async function probeDropdown(dd) {
+      let timer;
+      const limit = new Promise((resolve) => { timer = setTimeout(() => resolve({ ...dd, probed: false, probeError: 'timed out after 20 s' }), 20_000); });
+      const out = await Promise.race([probeDropdownRaw(dd), limit]);
+      clearTimeout(timer);
+      if (out && out.probeError === 'timed out after 20 s') {
+        console.warn('[crawl] dropdown probe timed out:', dd.label || dd.currentValue);
+        await page.keyboard.press('Escape').catch(() => {});
+      }
+      return out;
+    }
+    async function probeDropdownRaw(dd) {
       try {
         const triggerText = dd.currentValue || dd.label;
         await clickButton(page, triggerText);
@@ -7864,6 +7878,12 @@ async function negativeControlCheck(assert, preActionState, diag) {
 }
 
 async function runAgentTest(testId, appKnowledge, scenario, credentials, apiKey) {
+  // Any run whose scenario buys or pays stops before the payment click, from
+  // whichever door it came in (chat, widget, schedule) - 2026-12-17: a "Buy a
+  // product" suggestion ran as a plain journey with no payment guard.
+  if (!credentials?.paymentMode && PURCHASE_SCENARIO_RE.test(String(scenario || ''))) {
+    credentials = { ...(credentials || {}), paymentMode: 'stop-before-pay' };
+  }
   const browser = await launchBrowser();
   // "Bring your own session": hydrate with a pasted storageState if provided,
   // skipping login entirely for SSO/MFA/CAPTCHA-walled apps.
@@ -10681,7 +10701,18 @@ Then the JSON action object on the next line.`;
     // (an app that SHOULD show them together and didn't). Confirmed bugs still
     // take priority in the status label.
     const doneCalled = result.steps.some(s => s.action === 'done');
-    result.status = blockedDone && bugs === 0 ? 'blocked'
+    // Stuck, then "done": the last two actions before done were clicks that
+    // changed nothing. That is not a pass (2026-12-17: "Continue as Guest"
+    // twice with no effect, then "Everything worked"). Say where it stopped.
+    {
+      const acts = result.steps.filter(s => s.action !== 'done' && !/^(scroll|scroll_to|wait|screenshot)$/.test(s.action || ''));
+      const lastTwo = acts.slice(-2);
+      if (doneCalled && lastTwo.length === 2 && lastTwo.every(s => s.action === 'click' && /NOTHING on the page changed/.test(s.outcome || ''))) {
+        result.summary.stuckAt = String(lastTwo[1].target || '').slice(0, 120);
+      }
+    }
+    result.status = result.summary.stuckAt && bugs === 0 ? 'incomplete'
+      : blockedDone && bugs === 0 ? 'blocked'
       : doneCalled && bugs > 0 ? 'completed_with_bugs'
       : doneCalled && fsum.uncertain > 0 ? 'completed_with_unverified'
       : doneCalled ? 'completed'
@@ -10824,7 +10855,8 @@ Output structure (exact sections, max 220 words total):
       syncDoneLine();
       if (reconciled) {
         result.summary.bugs = bugs;
-        result.status = blockedDone && bugs === 0 ? 'blocked'
+        result.status = result.summary.stuckAt && bugs === 0 ? 'incomplete'
+          : blockedDone && bugs === 0 ? 'blocked'
           : doneCalled && bugs > 0 ? 'completed_with_bugs'
           : doneCalled && fsum.uncertain > 0 ? 'completed_with_unverified'
           : doneCalled ? 'completed'
@@ -11217,9 +11249,17 @@ app.post('/api/learn', watchOnboarding('crawl', (req) => ({ email: onboardingEma
     // After a live sign-in, start where the user landed when it is the same app
     // (same host): the entry address may be a login page even for a signed-in user.
     const crawlStart = (() => { try { return liveLandedUrl && normalizeAppUrl(liveLandedUrl).normalized === norm.normalized ? liveLandedUrl : norm.navigable; } catch { return norm.navigable; } })();
-    await crawlApp(appId, crawlStart, { email, password, sessionState: learnSessionState }, description, effectiveApiKey, (progress) => {
-      res.write(`data: ${JSON.stringify(progress)}\n\n`);
-    }, ownerEmail, { explicitScheme: norm.explicitScheme, offerOnRejection: req.body?.liveOffers === true }, norm.normalized);
+    // An overall limit: a crawl that hangs (2026-12-17: one stopped after a
+    // dropdown probe and the chat spun for 8+ minutes) ends with a plain
+    // message and a Try again, instead of a spinner that never stops.
+    let crawlTimer, crawlTimedOut = false;
+    const crawlLimit = new Promise((_, reject) => { crawlTimer = setTimeout(() => { crawlTimedOut = true; const err = new Error('Looking around your app took too long (over 10 minutes) and I stopped. This is on our side. Press Try again; if it happens twice, we will look at it.'); err.category = 'tool_limitation'; reject(err); }, 10 * 60_000); });
+    try {
+      await Promise.race([crawlApp(appId, crawlStart, { email, password, sessionState: learnSessionState }, description, effectiveApiKey, (progress) => {
+        if (!crawlTimedOut) res.write(`data: ${JSON.stringify(progress)}\n\n`);
+      }, ownerEmail, { explicitScheme: norm.explicitScheme, offerOnRejection: req.body?.liveOffers === true }, norm.normalized), crawlLimit]);
+    } finally { clearTimeout(crawlTimer); }
+    if (crawlTimedOut) throw new Error('crawl timed out');
     res.write(`data: ${JSON.stringify({ phase: 'done', appId })}\n\n`);
   } catch (e) {
     // Carry the classification so the UI can show "couldn't log in / tool
@@ -11743,6 +11783,7 @@ function emitSweep(sweepId, event) {
 // the full wait — skipping those by default is the safe outcome anyway, but
 // the human deserves the time to answer.
 const UNNAMED_CONFIRM_MS = 45 * 1000;
+const PURCHASE_SCENARIO_RE = /\b(checkout|check out|add(ed)? to (the )?(cart|bag|basket)|pay|payment|purchase|buy|place (an |the |my )?order)\b/i;
 // A commit/delete question nobody answers within this time: not clicked, and
 // the check stops asking that kind of question (see commitAutoSkip).
 const COMMIT_CONFIRM_MS = 90 * 1000;
@@ -13376,8 +13417,13 @@ app.post('/api/v1/apps/:appId/scenarios/suggest', async (req, res) => {
   // Source 3: form recipes — concrete, always populated after a successful
   // crawl. Each form recipe becomes a "Fill out X" scenario.
   const recipes = Object.entries(map.formRecipes || {});
+  // A "form" of only checkboxes/radios is a filter panel (a shop's categories),
+  // not something a person fills in and submits (2026-12-17: "Fill out Hand
+  // Tools ... submit via Testing Guide"). It needs at least one field to type in.
+  const TYPED = /^(text|email|password|tel|number|search|url|date|datetime-local|time|textarea)$/i;
   for (const [recipePath, r] of recipes) {
     if (!r?.name) continue;
+    if (!(r.fields || []).some((f) => TYPED.test(String(f.type || (f.tag === 'textarea' ? 'textarea' : 'text'))))) continue;
     const fieldList = (r.fields || []).slice(0, 8).map(f => f.label || f.placeholder || f.name || f.id).filter(Boolean).join(', ');
     candidates.push({
       name: `Fill out ${r.name}`,
@@ -17872,7 +17918,7 @@ async function sendRegressionAlert(s, prev, curr, result, apiKey) {
   const host = (() => { try { return new URL(appName).host; } catch { return appName; } })();
   const problems = (result?.bugs || []).slice(0, 5).map((b, i) => `${i + 1}. ${String(b.description || b).slice(0, 300)}`).join('\n');
   const technical = `${fails ? 'Steps that failed:\n' + fails + '\n' : ''}${errLines ? 'Errors the app reported:\n' + errLines + '\n' : ''}`;
-  const text = `A test that TestPilot watches for you ${prev && prev.ok ? 'passed before and fails now' : 'is failing'}.${'\n\n'}App: ${appName}${'\n'}What it checks: ${s.scenario}${'\n'}${problems ? `${'\n'}What is wrong now:${'\n'}${problems}${'\n'}` : ''}${fixText || `${'\n'}Open TestPilot to see the report and retest: ${APP_URL}/first-run${'\n'}`}${technical ? `${'\n'}Technical details, if your builder asks for them:${'\n'}${technical}` : ''}${'\n'}Test ID: ${s.lastTestId}${'\n'}You get this mail because TestPilot checks this test every ${s.intervalHours === 24 ? 'day' : s.intervalHours + ' hours'}. To stop it, open TestPilot and stop watching this test.`;
+  const text = `A test that TestPilot watches for you ${prev && prev.ok ? 'passed before and fails now' : 'is failing'}.${'\n\n'}App: ${appName}${'\n'}What it checks: ${s.scenario}${'\n'}${problems ? `${'\n'}What is wrong now:${'\n'}${problems}${'\n'}` : ''}${fixText || `${'\n'}Open TestPilot to see the report and retest: ${APP_URL}/first-run${'\n'}`}${technical ? `${'\n'}Technical details, if your builder asks for them:${'\n'}${technical}` : ''}${'\n'}Test ID: ${s.lastTestId}${'\n'}You get this mail because TestPilot checks this test every ${s.intervalHours === 24 ? 'day' : s.intervalHours === 168 ? 'week' : s.intervalHours + ' hours'}. To stop it, open TestPilot and stop watching this test.`;
   try {
     await mailer({ to, subject: `⚠ Something stopped working in ${host}`, text });
     s.lastNotifiedAt = new Date().toISOString();
