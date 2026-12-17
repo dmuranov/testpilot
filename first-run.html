@@ -1052,6 +1052,7 @@ async function clickEverything() {
     if (ev.type === 'heartbeat') return;
     if (liveEvent(ev, sweepId)) return;
     if (ev.type === 'awaiting_confirm') return askSweepConfirm(sweepId, ev);
+    if (ev.type === 'confirm_timeout') return closeSweepQuestion();
     if (ev.message && live) live.textContent = liveText(ev.message);
     if (ev.type === 'done') finish();
   };
@@ -1061,16 +1062,28 @@ async function clickEverything() {
     finish();
   };
 }
+// No answer in time: the check skipped that click and moved on. Close the
+// question so its buttons are not left live (2026-12-17).
+let openSweepQuestion = null;
+function closeSweepQuestion() {
+  const b = openSweepQuestion; openSweepQuestion = null;
+  if (!b || b.dataset.answered) return;
+  b.querySelectorAll('button, input').forEach((x) => { x.disabled = true; });
+  const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'No answer, so I skipped it and carried on.';
+  b.appendChild(p);
+}
 // "This one could delete data": asked as a chat message; the check waits.
 function askSweepConfirm(sweepId, ev) {
-  const b = say(`<p>⚠ ${esc(ev.question || 'Should I click this?')}</p>
+  closeSweepQuestion();
+  const b = openSweepQuestion = say(`<p>⚠ ${esc(ev.question || 'Should I click this?')}</p>
     <div class="row"><button data-a="no">Skip it</button><button class="ghost" data-a="yes">Click it anyway</button></div>
     <label class="muted"><input type="checkbox" data-r> Remember my answer for "${esc(ev.label || '')}" on this app</label>`);
   b.querySelectorAll('button[data-a]').forEach((btn) => {
     btn.onclick = async () => {
       const allow = btn.dataset.a === 'yes';
       const remember = b.querySelector('[data-r]').checked;
-      b.querySelectorAll('button').forEach((x) => { x.disabled = true; });
+      b.dataset.answered = '1';
+      b.querySelectorAll('button, input').forEach((x) => { x.disabled = true; });
       me(allow ? 'Click it anyway' : 'Skip it');
       await postJson('/api/sweep/' + sweepId + '/confirm', { allow, remember }).catch(() => {});
     };
