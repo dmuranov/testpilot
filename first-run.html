@@ -365,7 +365,7 @@ function liveText(m) {
 
 // ── 6. crawl ──────────────────────────────────────────────
 async function learn() {
-  setReply('<div class="muted">Looking around your app… this takes about two minutes.</div>');
+  setReply('<div class="muted">Looking around your app… usually three to ten minutes. You can leave this tab open.</div>');
   const bubble = say('<p>Looking around your app to see what\'s there…</p><p class="live" id="learn-live">starting</p>');
   const live = bubble.querySelector('#learn-live');
   try {
@@ -755,7 +755,7 @@ async function securityCheck() {
   const body = { appId: st.appId, userA, userB, mode: 'read-only' };
   if (paid()) { if (!claudeKey()) return askKey(securityCheck); body.apiKey = claudeKey(); }
   lockMenus();
-  setReply('<div class="muted">Checking… usually three to six minutes. Nothing is changed or deleted. You can leave this tab open.</div>');
+  setReply('<div class="muted">Checking… usually five to ten minutes. Nothing is changed or deleted. You can leave this tab open.</div>');
   const bubble = say('<p>Signing in as both accounts and trying to open account 1’s data as account 2…</p><p class="live">this takes a few minutes</p>');
   let res, data;
   try { ({ res, data } = await postJson('/api/security/api-intercept', body)); }
@@ -1011,7 +1011,7 @@ async function run(scenario, kind = 'journey') {
     body.apiKey = claudeKey();
   }
   lockMenus();
-  setReply(`<div class="muted">Testing… usually ${kind === 'multirole' ? 'four to eight' : 'two to four'} minutes. You can leave this tab open.</div>`);
+  setReply(`<div class="muted">Testing… usually ${kind === 'multirole' ? 'five to ten' : 'two to six'} minutes. You can leave this tab open.</div>`);
   try {
     // Not retried on purpose: a second POST could spend the free run twice.
     const { res, data } = await postJson(url, body);
@@ -1066,7 +1066,7 @@ async function clickEverything() {
     body.apiKey = claudeKey();
   }
   lockMenus();
-  setReply('<div class="muted">Clicking everything… usually three to eight minutes. You can leave this tab open.</div>');
+  setReply('<div class="muted">Clicking everything… usually five to fifteen minutes. You can leave this tab open.</div>');
   let res, data;
   try { ({ res, data } = await postJson('/api/sweep', body)); } catch (e) { say('<p>' + esc(netErr(e)) + '</p>', 'err'); return showChoices(); }
   if (!res.ok || !data.sweepId) {
@@ -1239,11 +1239,13 @@ async function report(testId) {
   };
   const worker = async () => { while (nextFix < count) await writeOne(nextFix++); };
   await Promise.all(Array.from({ length: Math.min(3, count) }, worker));
-  return all ? whatNext(r, false) : upsell(bugs.length > 1);
+  return all ? whatNext(r, false, true) : upsell(bugs.length > 1);
 }
-function whatNext(r, clean) {
+function whatNext(r, clean, fixesShown) {
   const items = [];
-  if (!clean) items.push({ label: 'Retest', desc: 'After you pasted the fix and published your app: the same test again.', act: () => run(st.lastScenario, st.lastKind) });
+  if (!clean) items.push(fixesShown
+    ? { label: 'Retest', desc: 'After you pasted the fix and published your app: the same test again.', act: () => run(st.lastScenario, st.lastKind) }
+    : { label: 'Run it again', desc: 'The same test again, for example after you changed something in your app.', act: () => run(st.lastScenario, st.lastKind) });
   // Keep watching reruns a journey unattended: not a checkout (it nears a real
   // payment) and not two accounts at once.
   if (clean && (st.lastKind || 'journey') === 'journey') {
@@ -1355,7 +1357,7 @@ const NAV_TEST = {
   },
   sweep() {
     say('<p><b>Check Everything.</b> I click every button and link I can find and tell you which ones are broken or do nothing. Before a click that could order, send or delete something, I ask you.</p>');
-    menu('<p>It usually takes three to eight minutes. Shall I start?</p>', [{ label: 'Start', desc: '', act: clickEverything }, { label: 'Not now', desc: '', act: () => say('<p>Fine. Pick anything from the menu when you are ready.</p>') }]);
+    menu('<p>It usually takes five to fifteen minutes. Shall I start?</p>', [{ label: 'Start', desc: '', act: clickEverything }, { label: 'Not now', desc: '', act: () => say('<p>Fine. Pick anything from the menu when you are ready.</p>') }]);
   },
 };
 function checkoutAsk() {
