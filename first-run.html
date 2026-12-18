@@ -1413,6 +1413,20 @@ async function historyList() {
   menu('<p><b>Test History.</b> Your latest tests. Pick one to read its result again.</p>',
     list.map((t) => ({ label: `${when(t.startedAt)} · ${appHost(t.appId)} · ${RESULT_WORDS[t.status] || 'no result'}`, desc: String(t.scenario || '').slice(0, 120), act: () => historyOne(t) })));
 }
+// Why a run stopped, as the live report said it: a reopened result must
+// explain itself too (2026-12-18: history said only "stopped before a verdict"
+// while the run had recorded "the app did not accept this email and password").
+function stopReasons(r) {
+  const one = (x) => {
+    if (!x) return '';
+    const failed = (x.steps || []).filter((s) => s && s.status === 'fail').pop();
+    return String(x.blockedReason || x.error || (failed && failed.outcome) || (x.summary && x.summary.stuckAt ? 'I got as far as ' + x.summary.stuckAt + ' and the page stopped changing.' : '')).slice(0, 600);
+  };
+  const out = [];
+  for (const ro of Array.isArray(r.roles) ? r.roles : []) { const t = one(ro.result || ro); if (t) out.push({ role: ro.name || ro.role || '', text: t }); }
+  if (!out.length) { const t = one(r); if (t) out.push({ role: '', text: t }); }
+  return out;
+}
 async function historyOne(t) {
   let r = {};
   try { r = await (await fetch('/api/test/' + encodeURIComponent(t.testId))).json(); } catch (e) {}
@@ -1420,7 +1434,7 @@ async function historyOne(t) {
   say(`<p><b>${esc(appHost(t.appId))}</b>, ${esc(when(t.startedAt))}</p><p>What it checked: ${esc(String(t.scenario || '').slice(0, 500))}</p>`
     + (bugs.length ? `<p>It found <b>${bugs.length} problem${bugs.length === 1 ? '' : 's'}</b>:</p>${bugs.map((b, i) => `<div class="problem"><b>${i + 1}.</b> ${b.role ? `<span class="tag">${esc(b.role)}</span> ` : ''}${esc(plainProblem(b.description || b))}</div>`).join('')}`
       : ['completed', 'completed_with_unverified'].includes(r.status || t.status) ? `<p><b>Everything in this test worked.</b> ✅ ${esc((r.steps || []).length)} steps, no problems found.</p>`
-      : '<p>This test stopped before it could give a verdict.</p>'));
+      : `<p>This test stopped before it could give a verdict.</p>${stopReasons(r).map((x) => `<div class="problem">${x.role ? `<span class="tag">${esc(x.role)}</span> ` : ''}${esc(x.text)}</div>`).join('')}`));
   menu('<p>What next?</p>', [{ label: 'Back to the list', desc: '', act: historyList }, { label: 'Pick an app', desc: '', act: () => welcomeBack(true) }]);
 }
 
