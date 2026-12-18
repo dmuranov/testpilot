@@ -360,6 +360,8 @@ function gotCreds() {
 function liveText(m) {
   const s = String(m || '');
   if (/\b(opus|sonnet|haiku|claude-|chars of guidance|tokens?\b|rescue|reflection)\b/i.test(s)) return 'Thinking about what to try next…';
+  // Our own bookkeeping, not what is happening in the app (seen live 2026-12-18).
+  if (/(crawl screenshots|visual memory|\bretries\b|confirmed bugs)/i.test(s)) return /^complete/i.test(s) ? 'Finished. Writing your report…' : 'Getting ready…';
   return s.slice(0, 140);
 }
 
@@ -1191,7 +1193,7 @@ async function report(testId) {
   // completed_with_unverified is a pass too: the flow worked, one check could not
   // be fully confirmed (it used to read as "stopped before a verdict").
   if (!bugs.length && ['completed', 'completed_with_unverified'].includes(status)) {
-    say(`<p><b>Everything in this test worked.</b> ✅ ${esc((r.steps || []).length || (r.roles || []).reduce((n, x) => n + ((x.result || {}).steps || []).length, 0))} steps, no problems found.</p>${status === 'completed_with_unverified' ? '<p class="muted">One check could not be fully confirmed from the page, so take a quick look yourself if it matters.</p>' : ''}`);
+    say(`<p><b>Everything in this test worked.</b> ✅ ${esc((r.steps || []).length || (r.roles || []).reduce((n, x) => n + ((x.result || {}).steps || []).length, 0))} steps, no problems found.</p>${r.reachedPaymentStep ? '<p>I went all the way to the payment step and stopped there: nothing was paid or ordered.</p>' : ''}${status === 'completed_with_unverified' ? '<p class="muted">One check could not be fully confirmed from the page, so take a quick look yourself if it matters.</p>' : ''}`);
     return paid() ? whatNext(r, true) : upsell(false);
   }
   if (!bugs.length) {
