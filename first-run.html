@@ -1421,14 +1421,23 @@ function plainScenario(sc) {
   const first = String(sc || '').split(' || ')[0];
   return first.replace(/^\[[^\]]+\]\s*/, '').replace(/\s*\(You are signed in as[\s\S]*$/, '').trim() || String(sc || '');
 }
+function cutSentence(t, max) {
+  t = t.replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  const part = t.slice(0, max);
+  const end = Math.max(part.lastIndexOf('. '), part.lastIndexOf('? '), part.lastIndexOf('! '), part.lastIndexOf('.” '), part.lastIndexOf(': '));
+  return end > max * 0.4 ? part.slice(0, end + 1).replace(/:$/, '.') : part.slice(0, part.lastIndexOf(' ')) + '…';
+}
 function stopReasons(r) {
   const one = (x) => {
     if (!x) return '';
     const failed = (x.steps || []).filter((s) => s && s.status === 'fail').pop();
     // blockedReason is an object { description, ... }; nextStep.text says what to do.
     const br = x.blockedReason && typeof x.blockedReason === 'object' ? x.blockedReason.description : x.blockedReason;
-    const next = x.nextStep && x.nextStep.text ? ' ' + x.nextStep.text : '';
-    return String((br ? br + next : '') || x.error || (failed && failed.outcome) || (x.summary && x.summary.stuckAt ? 'I got as far as ' + x.summary.stuckAt + ' and the page stopped changing.' : '')).slice(0, 600);
+    // The reason is cut at a sentence end (never mid-word); what to do is always kept whole.
+    const why = cutSentence(String(br || x.error || (failed && failed.outcome) || (x.summary && x.summary.stuckAt ? 'I got as far as ' + x.summary.stuckAt + ' and the page stopped changing.' : '')), 400);
+    const next = x.nextStep && x.nextStep.text ? cutSentence(String(x.nextStep.text), 400) : '';
+    return why && next ? why + ' What to do: ' + next : why || next;
   };
   const out = [];
   for (const ro of Array.isArray(r.roles) ? r.roles : []) { const t = one(ro.result || ro); if (t) out.push({ role: ro.name || ro.role || '', text: t }); }
