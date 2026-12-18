@@ -3463,6 +3463,14 @@ async function revealLoginForm(page, ctx = {}) {
   return false;
 }
 
+const BOT_WALL_MSG = 'The site showed a bot check ("Just a moment…") to TestPilot instead of your app, so I could not sign in. Your login is not the problem: the site\'s protection (often Cloudflare) blocks automated visits. Allow TestPilot through it, or test a copy of the app without it.';
+async function isBotWall(page) {
+  try {
+    const t = String(await page.title().catch(() => '') || '');
+    if (/^(just a moment|attention required|access denied|checking your browser|please wait)/i.test(t.trim())) return true;
+    return await page.evaluate(() => !!document.querySelector('#challenge-form, #cf-challenge-running, .cf-browser-verification, iframe[src*="challenges.cloudflare.com"]')).catch(() => false);
+  } catch { return false; }
+}
 async function visionLogin(page, credentials, apiKey, ctx = {}) {
   const screenshot = await takeScreenshot(page, 'login');
   const currentUrl = page.url();
@@ -3472,6 +3480,13 @@ async function visionLogin(page, credentials, apiKey, ctx = {}) {
   // crawler may visit) and is not a precondition for browsing the site.
   if (!credentials?.email) {
     return { success: true, screenshot, message: 'No login required — public app' };
+  }
+
+  // A bot check (Cloudflare "Just a moment…") shown instead of the app: no
+  // login can work, and "check that login" sent the owner after the wrong
+  // thing (2026-12-18 practicesoftwaretesting.com).
+  if (await isBotWall(page)) {
+    return { success: false, screenshot, botWall: true, error: BOT_WALL_MSG };
   }
 
   // Check if a login form is directly visible on the entry page.
@@ -12959,9 +12974,14 @@ app.post('/api/test/multirole', async (req, res) => {
   const { appId, apiKey, freeRun, userEmail } = req.body || {};
   let { roles } = req.body || {};
   // A role may sign in with the chat's saved app login (signed-in session only).
-  if (Array.isArray(roles) && roles.some((r) => r?.useSavedLogin && !r.email)) {
+  if (Array.isArray(roles) && roles.some((r) => r?.useSavedLogin && !r.email && !r.savedSlot)) {
     const saved = savedLoginFor(req, res, appId); if (!saved) return;
-    roles = roles.map((r) => (r?.useSavedLogin && !r.email ? { ...r, email: saved.email, password: saved.password } : r));
+    roles = roles.map((r) => (r?.useSavedLogin && !r.email && !r.savedSlot ? { ...r, email: saved.email, password: saved.password } : r));
+  }
+  // The other account may be saved too (slot 'second').
+  if (Array.isArray(roles) && roles.some((r) => r?.useSavedLogin && !r.email && r.savedSlot)) {
+    const saved2 = savedLoginFor(req, res, appId, 'second'); if (!saved2) return;
+    roles = roles.map((r) => (r?.useSavedLogin && !r.email && r.savedSlot ? { ...r, email: saved2.email, password: saved2.password } : r));
   }
   if (await denyUnverifiedApp(res, user.email, appId)) return;
   if (!Array.isArray(roles) || roles.length < 2) {
@@ -15308,11 +15328,16 @@ const appLogins = new Map();   // canonicalEmail|appId → { owner, appId, email
 // Keyed on the signed-in email exactly (lowercased): canonicalEmail would merge
 // name+a@ and name+b@, which are separate accounts.
 const loginOwner = (e) => String(e || '').trim().toLowerCase();
-const appLoginKey = (owner, appId) => `${loginOwner(owner)}|${appId}`;
+// slot: '' = account 1; 'peer' = the security check's other customer;
+// 'second' = Multi-role's other user. Before 2026-12-18 only account 1 could
+// be saved, so the second account was typed again on every run.
+const LOGIN_SLOTS = new Set(['', 'peer', 'second']);
+const loginSlot = (s) => (LOGIN_SLOTS.has(String(s || '')) ? String(s || '') : '');
+const appLoginKey = (owner, appId, slot = '') => `${loginOwner(owner)}|${appId}${loginSlot(slot) ? '#' + loginSlot(slot) : ''}`;
 async function loadAppLogins() {
   let raw;
   try { raw = await fs.readFile(APP_LOGINS_FILE, 'utf-8'); } catch { return; }   // none saved yet
-  try { for (const r of JSON.parse(raw)) appLogins.set(appLoginKey(r.owner, r.appId), r); }
+  try { for (const r of JSON.parse(raw)) appLogins.set(appLoginKey(r.owner, r.appId, r.slot), r); }
   catch (e) {
     // Never treat a damaged file as "none saved": saving now would wipe every
     // login. Keep a dated copy, refuse to write until someone looks, and alert.
@@ -15338,23 +15363,24 @@ function saveAppLogins() {
 // For a request that asked for the saved login (useSavedLogin): the signed-in
 // session's login for this app, or null after sending the error. An email in
 // the request body is never enough.
-function savedLoginFor(req, res, appId) {
+function savedLoginFor(req, res, appId, slot = '') {
   const who = requesterEmail(req);
   if (!who) { res.status(401).json({ error: 'Sign in to use a saved login.', code: 'NOT_SIGNED_IN' }); return null; }
-  const saved = resolveAppLogin(who, appId);
+  const saved = resolveAppLogin(who, appId, slot);
   if (saved?.unreadable) { res.status(500).json({ error: 'TestPilot could not read the saved login on its side (not your app). Type the login once more, or try again in a few minutes.', code: 'SAVED_LOGIN_UNREADABLE' }); return null; }
   if (!saved) { res.status(400).json({ error: 'The saved login for this app is gone. Type the login again in the chat.', code: 'SAVED_LOGIN_NOT_FOUND' }); return null; }
   return saved;
 }
-function resolveAppLogin(owner, appId) {
+function resolveAppLogin(owner, appId, slot = '') {
   if (!owner || !appId) return null;
-  let r = appLogins.get(appLoginKey(owner, appId));
+  slot = loginSlot(slot);
+  let r = appLogins.get(appLoginKey(owner, appId, slot));
   // A re-crawl of the same address makes a new app id; the login saved for an
   // earlier crawl of that address still belongs to this client and this app.
   if (!r) {
     const url = platformMaps.get(appId)?.url;
     const me = loginOwner(owner);
-    if (url) for (const x of appLogins.values()) { if (x.owner === me && platformMaps.get(x.appId)?.url === url) { r = x; break; } }
+    if (url) for (const x of appLogins.values()) { if (x.owner === me && loginSlot(x.slot) === slot && platformMaps.get(x.appId)?.url === url) { r = x; break; } }
   }
   if (!r) return null;
   // A record that cannot be decrypted is our problem (secret store), not a deleted login.
@@ -15362,18 +15388,19 @@ function resolveAppLogin(owner, appId) {
 }
 app.get('/api/app-login/:appId', (req, res) => {
   const user = requireUser(req, res); if (!user) return;
-  const saved = resolveAppLogin(user.email, req.params.appId);
+  const saved = resolveAppLogin(user.email, req.params.appId, req.query.slot);
   res.json(saved && !saved.unreadable ? { saved: true, email: saved.email } : { saved: false, unreadable: !!saved?.unreadable });
 });
 app.post('/api/app-login', (req, res) => {
   const user = requireUser(req, res); if (!user) return;
   const { appId, email, password } = req.body || {};
+  const slot = loginSlot(req.body?.slot);
   if (!appId || !email || !password) return res.status(400).json({ error: 'appId, email and password are required' });
   if (!ownsApp(appId, user.email) && !isSuperAdmin(user.email)) return res.status(403).json({ error: 'This app belongs to another account.', code: 'APP_OWNED_BY_OTHER' });
   if (appLoginsBroken) return res.status(503).json({ error: 'Saving logins is paused on our side right now (not your app). I will use this login while the page is open.', code: 'SAVE_PAUSED' });
   try {
-    appLogins.set(appLoginKey(user.email, appId), {
-      owner: loginOwner(user.email), appId,
+    appLogins.set(appLoginKey(user.email, appId, slot), {
+      owner: loginOwner(user.email), appId, slot,
       emailEnc: encryptSecret(String(email).trim().slice(0, 200)),
       passwordEnc: encryptSecret(String(password).slice(0, 200)),
       savedAt: new Date().toISOString(),
@@ -15387,7 +15414,9 @@ app.delete('/api/app-login/:appId', (req, res) => {
   // Every crawl of the same address shares the login (resolveAppLogin): delete it from all.
   const url = platformMaps.get(req.params.appId)?.url;
   const me = loginOwner(user.email);
-  for (const [k, x] of appLogins) { if (x.owner === me && (x.appId === req.params.appId || (url && platformMaps.get(x.appId)?.url === url))) appLogins.delete(k); }
+  // ?slot=peer|second forgets only that account; without it, every saved login for the app.
+  const only = req.query.slot !== undefined ? loginSlot(req.query.slot) : null;
+  for (const [k, x] of appLogins) { if (x.owner === me && (only === null || loginSlot(x.slot) === only) && (x.appId === req.params.appId || (url && platformMaps.get(x.appId)?.url === url))) appLogins.delete(k); }
   saveAppLogins();
   res.json({ ok: true });
 });
@@ -15793,6 +15822,11 @@ app.post('/api/security/api-intercept', async (req, res) => {
     const saved = savedLoginFor(req, res, appId); if (!saved) return;
     userA = { ...userA, email: saved.email, password: saved.password };
   }
+  // Account 2 (the other customer) may be saved too, in slot 'peer'.
+  if (userB?.useSavedLogin && !userB.email) {
+    const saved = savedLoginFor(req, res, appId, 'peer'); if (!saved) return;
+    userB = { ...userB, email: saved.email, password: saved.password };
+  }
   // Proof of control before any security scan: its findings are a map of
   // where the app is weak, and anyone can sign up as a normal user of someone
   // else's app. Same meta-tag / file proof as the leak check (siteVerifyToken).
@@ -15972,6 +16006,7 @@ app.post('/api/security/api-intercept', async (req, res) => {
     // cross-account verdict downstream is "not tested" — a SAFE produced
     // against a logged-out page tested nothing.
     let authOkA = true, authNoteA = '';
+    let botWallHit = false;   // the site showed a bot check instead of the app
     if (ssA) {
       const staleA = /\/(login|signin|sign-?in|auth)\b/i.test(pageA.url()) || await pageA.locator('input[type="password"]').first().isVisible({ timeout: 1500 }).catch(() => false);
       if (staleA) { authOkA = false; authNoteA = 'User A session looks expired/invalid (still at login)'; results.push({ type: 'session', level: 0, test: 'User A session', verdict: 'INCONCLUSIVE', severity: 'none', note: 'User A session looks expired/invalid (still at login) — recapture it; cross-account checks are reported as not tested.' }); }
@@ -15986,12 +16021,25 @@ app.post('/api/security/api-intercept', async (req, res) => {
       // pageA on). Flag it exactly like the staleA case above: surfaced, not
       // aborted, so a bad credential can't silently read as "safe".
       const loginResA = await visionLogin(pageA, { email: userA.email, password: userA.password }, apiKey);
-      if (!loginResA.success) { authOkA = false; authNoteA = `User A login could not be verified (${loginResA.error || 'unknown reason'})`; results.push({ type: 'session', level: 0, test: 'User A session', verdict: 'INCONCLUSIVE', severity: 'none', note: `${authNoteA} — cross-account checks are reported as not tested, not SAFE.` }); }
+      if (!loginResA.success) { if (loginResA.botWall) botWallHit = true; authOkA = false; authNoteA = `User A login could not be verified (${loginResA.error || 'unknown reason'})`; results.push({ type: 'session', level: 0, test: 'User A session', verdict: 'INCONCLUSIVE', severity: 'none', note: `${authNoteA} — cross-account checks are reported as not tested, not SAFE.` }); }
     }
     await pageA.waitForTimeout(2000);
 
     // Navigate through sections to trigger API calls
-    const navPaths = Object.values(appKnowledge.navigation || {}).map(n => n.path).slice(0, 8);
+    // The map is often learned signed OUT, so it lacks the pages that hold a
+    // customer's own data (orders, invoices, profile). Add the account pages
+    // the signed-in page links to, first: those are what account 2 must not
+    // reach (2026-12-18 Toolshop: 9 requests tested, none of them invoices).
+    let accountPaths = [];
+    if (authOkA) {
+      try {
+        const hrefs = await pageA.evaluate(() => [...document.querySelectorAll('a[href]')].map((a) => a.href).filter((h) => h.startsWith(location.origin)));
+        const ACCOUNT_RE = /(account|profile|order|invoice|my-|\/me\b|dashboard|settings|message|favou?rite|booking|reservation|subscription|billing|address|wallet|history)/i;
+        accountPaths = [...new Set(hrefs.map((h) => { try { const u = new URL(h); return u.pathname + u.search; } catch { return null; } }).filter(Boolean))]
+          .filter((p) => ACCOUNT_RE.test(p) && !/log-?out|sign-?out|delete|remove/i.test(p)).slice(0, 8);
+      } catch {}
+    }
+    const navPaths = [...new Set([...accountPaths, ...Object.values(appKnowledge.navigation || {}).map(n => n.path).slice(0, 8)])].slice(0, 14);
     for (const navPath of navPaths) {
       try {
         await navigateTo(pageA, navPath);
@@ -16171,7 +16219,7 @@ app.post('/api/security/api-intercept', async (req, res) => {
       // not silently pass through as if the cross-tenant checks below ran
       // against a real, logged-in User B.
       const loginResB = await visionLogin(pageB, { email: userB.email, password: userB.password }, apiKey);
-      if (!loginResB.success) { authOkB = false; authNoteB = `User B login could not be verified (${loginResB.error || 'unknown reason'})`; results.push({ type: 'session', level: 0, test: 'User B session', verdict: 'INCONCLUSIVE', severity: 'none', note: `${authNoteB} — cross-account checks are reported as not tested, not SAFE.` }); }
+      if (!loginResB.success) { if (loginResB.botWall) botWallHit = true; authOkB = false; authNoteB = `User B login could not be verified (${loginResB.error || 'unknown reason'})`; results.push({ type: 'session', level: 0, test: 'User B session', verdict: 'INCONCLUSIVE', severity: 'none', note: `${authNoteB} — cross-account checks are reported as not tested, not SAFE.` }); }
     }
     await pageB.waitForTimeout(2000);
     // Walk the SAME sections as User A so B's authenticated calls fire:
@@ -17563,6 +17611,7 @@ app.post('/api/security/api-intercept', async (req, res) => {
       exclusiveRecordIdsA: exclusiveIdsA.length,
       exclusiveOwnersA: exclusiveOwnersA.length,
       loginVerified: { userA: authOkA, userB: authOkB },
+      botWall: botWallHit,
     };
 
     res.json({

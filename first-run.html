@@ -583,7 +583,7 @@ async function welcomeBack(fromNav) {
 // Everything that belongs to one app, reset before another is opened or added.
 function resetApp() {
   Object.assign(st, { appId: null, url: '', origin: '', appEmail: '', appPw: '', savedLogin: null, loginAnswered: false, hasLogin: false,
-    secondEmail: '', secondPw: '', peerEmail: '', peerPw: '', platform: 'other', platformName: '', verification: null, lastScenario: '', lastKind: 'journey',
+    secondEmail: '', secondPw: '', peerEmail: '', peerPw: '', savedPeer: null, savedSecond: null, platform: 'other', platformName: '', verification: null, lastScenario: '', lastKind: 'journey',
     afterCreds: null, afterVerify: null, afterSecond: null, afterKey: null, afterSave: null, afterSaveNo: null, appReady: false });
   picks = [];
 }
@@ -595,6 +595,10 @@ async function openApp(a, next) {
   st.platformName = (PLATFORMS.find((p) => p[0] === st.platform) || [])[1] || '';
   try { st.origin = new URL(a.url).origin; } catch (e) { st.origin = a.url; }
   try { const r = await (await fetch('/api/app-login/' + encodeURIComponent(a.appId))).json(); st.savedLogin = r.saved ? r.email : null; } catch (e) { st.savedLogin = null; }
+  // The other accounts (security check's second customer, Multi-role's other user) can be saved too.
+  for (const slot of ['peer', 'second']) {
+    try { const r = await (await fetch('/api/app-login/' + encodeURIComponent(a.appId) + '?slot=' + slot)).json(); st['saved' + slot[0].toUpperCase() + slot.slice(1)] = r.saved ? r.email : null; } catch (e) {}
+  }
   st.hasLogin = !!a.loginRequired || !!st.savedLogin;   // so a forgotten login is asked for again before a test, not skipped
   // The first look at this app never finished (it failed on our side, or the
   // login was wrong): look around now, instead of offering tests on an app I
@@ -685,8 +689,8 @@ async function forgetLogin() {
   try {
     const r = await fetch('/api/app-login/' + encodeURIComponent(st.appId), { method: 'DELETE' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    st.savedLogin = null; st.loginAnswered = false;
-    say('<p>Done: the saved login for this app is deleted. I will ask for it when a test needs it.</p>');
+    st.savedLogin = null; st.savedPeer = null; st.savedSecond = null; st.loginAnswered = false;
+    say('<p>Done: the saved logins for this app are deleted. I will ask for them when a test needs them.</p>');
   } catch (e) { say('<p>I could not delete it right now (' + esc(e.message) + '). Try again in a moment.</p>', 'err'); }
   showChoices();
 }
@@ -744,10 +748,11 @@ async function securityCheck() {
     st.afterCreds = securityCheck; return askCredsNow();
   }
   // Another CUSTOMER, never Multi-role's admin: an admin may read every order by design.
-  if (!st.peerEmail) return askSecondAccount(`To see whether one customer can reach another customer's data, I sign in as a <b>second customer account</b> (an ordinary user of ${esc(st.origin || 'your app')} like account 1, not an admin) and try to open account 1's records.`, securityCheck, 'peer');
+  if (!st.peerEmail && !st.savedPeer) return askSecondAccount(`To see whether one customer can reach another customer's data, I sign in as a <b>second customer account</b> (an ordinary user of ${esc(st.origin || 'your app')} like account 1, not an admin) and try to open account 1's records.`, securityCheck, 'peer');
   const userA = { name: 'Account 1' };
   if (st.appPw) { userA.email = st.appEmail; userA.password = st.appPw; } else userA.useSavedLogin = true;
-  const body = { appId: st.appId, userA, userB: { name: 'Account 2', email: st.peerEmail, password: st.peerPw }, mode: 'read-only' };
+  const userB = st.peerEmail ? { name: 'Account 2', email: st.peerEmail, password: st.peerPw } : { name: 'Account 2', useSavedLogin: true };
+  const body = { appId: st.appId, userA, userB, mode: 'read-only' };
   if (paid()) { if (!claudeKey()) return askKey(securityCheck); body.apiKey = claudeKey(); }
   lockMenus();
   setReply('<div class="muted">Checking… usually three to six minutes. Nothing is changed or deleted. You can leave this tab open.</div>');
@@ -787,7 +792,27 @@ function gotSecond() {
   const slot = st.secondSlot || 'second';
   st[slot + 'Email'] = e; st[slot + 'Pw'] = p; me(e + ' · ••••••');
   const next = st.afterSecond || securityCheck; st.afterSecond = null; st.secondSlot = null;
-  next();
+  // Offered for account 2 as for account 1: it used to be typed on every run (2026-12-18).
+  askSaveSecond(slot, e, p, next);
+}
+function askSaveSecond(slot, e, p, next) {
+  say(`<p>Save this second login too? Then I will not ask for it again for ${esc(st.origin || 'this app')}.</p>`);
+  setReply('<div class="row"><button data-y>Yes, save it</button><button class="ghost" data-n>No, ask me each time</button></div>');
+  const box = document.getElementById('reply') || document;
+  const done = async (yes) => {
+    me(yes ? 'Yes, save it' : 'No, ask me each time');
+    if (yes) {
+      try {
+        const { res, data } = await postJson('/api/app-login', { appId: st.appId, email: e, password: p, slot });
+        if (res.ok) { st['saved' + slot[0].toUpperCase() + slot.slice(1)] = data.email; say('<p>Saved. 🔐</p>'); }
+        else say(`<p>${esc(data.error || 'I could not save it.')} I will keep using it while this page is open.</p>`, 'err');
+      } catch (err) { say('<p>' + esc(netErr(err)) + '</p>', 'err'); }
+    }
+    next();
+  };
+  const y = box.querySelector('[data-y]'), n = box.querySelector('[data-n]');
+  if (y) y.onclick = () => done(true);
+  if (n) n.onclick = () => done(false);
 }
 // The second account form. slot 'second' = Multi-role's other user (any role),
 // 'peer' = the security check's other customer.
@@ -819,7 +844,7 @@ function gotCheckout() {
 // once); one report with each problem marked by the account that hit it.
 function multiRoleTest(quiet) {
   if (!st.appPw && !st.savedLogin) { say('<p>First the login of account 1.</p>'); st.afterCreds = multiRoleTest; return askCredsNow(); }
-  if (!st.secondEmail) return askSecondAccount(`I run the same flow as two different users of ${esc(st.origin || 'your app')}. Which <b>second test account</b> should I use (for example a customer if account 1 is an admin)?`, multiRoleTest);
+  if (!st.secondEmail && !st.savedSecond) return askSecondAccount(`I run the same flow as two different users of ${esc(st.origin || 'your app')}. Which <b>second test account</b> should I use (for example a customer if account 1 is an admin)?`, multiRoleTest);
   if (quiet !== true) say('<p>Please describe the flow both accounts do, and what each one should see or be allowed to do.</p><p class="muted">Example: "Open the orders page. Account 1 (admin) sees every order and can delete one; account 2 (customer) sees only their own orders and no delete button."</p>');
   setReply(`<div class="row"><textarea id="sc" rows="3" maxlength="800" placeholder="Both open…"></textarea><button onclick="gotMultiRole()">Run</button></div>`);
 }
@@ -869,7 +894,12 @@ function securityReport(d) {
   // numbered next to an open database table.
   const headers = all.filter((r) => r.type === 'headers');
   const rank = (r) => (verdict(r) === 'VULNERABLE' && ['rls_exposure', 'secret_exposure'].includes(r.type) ? 0 : 1);
-  const other = all.filter((r) => !CROSS.includes(r.type) && r.type !== 'headers').sort((a, b) => rank(a) - rank(b));
+  // Data readable without signing in is usually a public catalogue (products,
+  // categories): one quiet line naming each kind once, not five numbered
+  // "risks" with repeats (2026-12-18 Toolshop: products and tree listed twice).
+  const nameOf = (r) => { try { return new URL(r.url).pathname.split('/').filter(Boolean).pop() || r.url; } catch (e) { return String(r.url || ''); } };
+  const openData = [...new Set(all.filter((r) => r.type === 'no_auth' && r.url).map(nameOf))];
+  const other = all.filter((r) => !CROSS.includes(r.type) && r.type !== 'headers' && !(r.type === 'no_auth' && r.url)).sort((a, b) => rank(a) - rank(b));
   const otherFix = (r) => r.type === 'secret_exposure' ? 'a secret key is visible to anyone in your app’s code: create a new key, delete the old one, and keep it on the server'
     : r.type === 'rls_exposure' ? 'turn on row-level security for ' + (Array.isArray(r.tables) && r.tables.length === 1 ? 'this table' : 'these tables') + ', so each user can read only their own rows'
     : r.type === 'no_auth' ? 'if this data is private, make the app require a sign-in to read it. If it is meant to be public (a product list, for example), there is nothing to fix'
@@ -892,8 +922,9 @@ function securityReport(d) {
     if (p) return p[0] + (verdict(r) === 'SUSPICIOUS' ? ' (Possible, not confirmed.)' : '');
     return String(r.note || r.url || r.type || '').slice(0, 200);
   };
-  const otherHtml = (other.length || possible.length || headers.length) ? `
+  const otherHtml = (other.length || possible.length || headers.length || openData.length) ? `
     ${other.length ? `<p><b>Other risks I found:</b></p>${other.slice(0, 6).map((r, i) => `<div class="problem"><b>${i + 1}.</b> ${esc(otherText(r))}<div class="muted" style="margin-top:4px">Fix: ${esc(otherFix(r))}.</div></div>`).join('')}` : ''}
+    ${openData.length ? `<p class="muted">Anyone can read this data without signing in: ${openData.slice(0, 8).map((n) => '"' + esc(n) + '"').join(', ')}. That is fine if it is meant to be public, like a product list; if any of it is private, make the app ask for a sign-in first.</p>` : ''}
     ${headers.length ? `<p class="muted">Small extra: ${headers.length} basic browser protection setting${headers.length === 1 ? ' is' : 's are'} not switched on (${headers.slice(0, 6).map((r) => esc(r.test || 'header')).join(', ')}). Low risk; your builder’s AI can add ${headers.length === 1 ? 'it' : 'them'} if you ask.</p>` : ''}
     ${possible.length ? `<p class="muted">${possible.length} more request${possible.length === 1 ? ' looked' : 's looked'} suspicious but could not be confirmed: ${possible.slice(0, 4).map((r) => esc(`${r.method || 'GET'} ${String(r.url || '').slice(0, 80)}`)).join(', ')}.</p>` : ''}` : '';
   const what = (r) => r.type === 'idor_direct' ? 'could open account 1’s record directly'
@@ -905,9 +936,13 @@ function securityReport(d) {
   const cov = c.dataEndpointsCaptured != null
     ? `<p class="muted">I tested ${esc(c.crossAccountTested || 0)} of the ${esc(c.dataEndpointsCaptured)} data requests your app makes${c.crossAccountInconclusive ? ` (${esc(c.crossAccountInconclusive)} could not be tested)` : ''}.</p>` : '';
   const back = [{ label: 'Run it again', desc: 'After you fixed something.', act: securityCheck }, { label: 'Test something else', act: showChoices }, { label: 'Another app', act: welcomeBack }];
+  if (!loginOk && c.botWall) {
+    say('<p>Your app showed a <b>bot check</b> ("Just a moment…") to TestPilot instead of the app, so I could not sign in. The logins are not the problem: the site\'s protection (often Cloudflare) blocks automated visits.</p><p>Allow TestPilot through it, or give me a copy of the app without it (a staging address), and run it again.</p>', 'err');
+    return menu('<p>What next?</p>', back);
+  }
   if (!loginOk) {
     say(`<p>I could not sign in as ${!c.loginVerified.userA ? 'account 1' : 'account 2'}, so the cross-account checks did not run. Check that login and try again.</p>${cov}`, 'err');
-    if (!c.loginVerified.userB) { st.peerEmail = ''; st.peerPw = ''; }
+    if (!c.loginVerified.userB) { if (st.peerEmail) { st.peerEmail = ''; st.peerPw = ''; } else if (st.savedPeer) say('<p>Account 2 is your saved second login: if its password changed, pick <b>Forget this login</b> in the test list and type both again.</p>'); }
     if (!c.loginVerified.userA) { if (st.appPw) { st.appEmail = ''; st.appPw = ''; } else if (st.savedLogin) say('<p>Account 1 is your saved login: if its password changed, pick <b>Forget this login</b> in the test list and type the new one.</p>'); }
     return menu('<p>What next?</p>', back);
   }
@@ -965,7 +1000,7 @@ async function run(scenario, kind = 'journey') {
 (You are signed in as Account 1. Check only what Account 1 should see or be allowed to do. Never sign out or sign in as another account. The other account is checked separately at the same time: it is not your job, so do not mention it or say that you could not check it.)`, ...login },
       { name: 'Account 2', scenario: `${scenario}
 
-(You are signed in as Account 2. Check only what Account 2 should see or be allowed to do. Never sign out or sign in as another account. The other account is checked separately at the same time: it is not your job, so do not mention it or say that you could not check it.)`, email: st.secondEmail, password: st.secondPw },
+(You are signed in as Account 2. Check only what Account 2 should see or be allowed to do. Never sign out or sign in as another account. The other account is checked separately at the same time: it is not your job, so do not mention it or say that you could not check it.)`, ...(st.secondEmail ? { email: st.secondEmail, password: st.secondPw } : { useSavedLogin: true, savedSlot: 'second' }) },
     ] };
   } else {
     body = { appId: st.appId, scenario, userEmail: st.email, liveOffers: true, freeRun, ...login };
