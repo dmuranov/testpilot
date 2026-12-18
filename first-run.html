@@ -352,7 +352,25 @@ function gotCreds() {
   // first crawl, and the save offer comes once the app is known.
   const next = st.afterCreds; st.afterCreds = null;
   if (next) return askSaveLogin(next);
-  learn();
+  // Asked now, when the login is typed: asking only after the 3-10 minute
+  // look read as "it never asked" (2026-12-18). Saved when the look is done
+  // (the app has an owner only then), so a failed look keeps nothing.
+  say(`<p>Save this login for next time? Then I will not ask again for ${esc(st.origin || 'this app')}. It is stored encrypted, only used to test your app, and you can delete it any time.</p>`);
+  setReply('<div class="row"><button data-y>Yes, save it</button><button class="ghost" data-n>No, ask me each time</button></div>');
+  const box = document.getElementById('reply') || document;
+  const pick = (yes) => { me(yes ? 'Yes, save it' : 'No, ask me each time'); st.loginAnswered = true; st.saveWanted = yes; learn(); };
+  const y = box.querySelector('[data-y]'), n = box.querySelector('[data-n]');
+  if (y) y.onclick = () => pick(true);
+  if (n) n.onclick = () => pick(false);
+}
+async function saveWantedLogin() {
+  if (!st.saveWanted || st.savedLogin || !st.appId || !st.appPw) return;
+  st.saveWanted = false;
+  try {
+    const { res, data } = await postJson('/api/app-login', { appId: st.appId, email: st.appEmail, password: st.appPw });
+    if (res.ok) { st.savedLogin = data.email; st.savedThisLook = true; }
+    else say(`<p>${esc(data.error || 'I could not save the login.')} I will keep using it while this page is open.</p>`, 'err');
+  } catch (e) {}
 }
 
 // Progress lines are written for us (model names, internal steps). The client
@@ -390,7 +408,8 @@ async function learn() {
           try { window.tpReportSignal && window.tpReportSignal({ type: 'stream_error', name: ev.category || 'unknown', message: ev.message, path: '/api/learn' }); } catch (e) {}
           return learnFailed(ev.message, ev.next);
         }
-        if (ev.phase === 'done') { endLive(); if (live) live.textContent = 'done'; step('learned'); return afterLearn(); }
+        // The app is only someone's once the look is done: save the login asked for at the start now.
+        if (ev.phase === 'done') { endLive(); if (live) live.textContent = 'done'; step('learned'); await saveWantedLogin(); if (st.savedThisLook) say('<p>Your login is saved. 🔐</p>'); return afterLearn(); }
       }
     }
     // The stream ended with no "done": the look was cut off (a server restart,
