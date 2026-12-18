@@ -16035,8 +16035,26 @@ app.post('/api/security/api-intercept', async (req, res) => {
       try {
         const hrefs = await pageA.evaluate(() => [...document.querySelectorAll('a[href]')].map((a) => a.href).filter((h) => h.startsWith(location.origin)));
         const ACCOUNT_RE = /(account|profile|order|invoice|my-|\/me\b|dashboard|settings|message|favou?rite|booking|reservation|subscription|billing|address|wallet|history)/i;
-        accountPaths = [...new Set(hrefs.map((h) => { try { const u = new URL(h); return u.pathname + u.search; } catch { return null; } }).filter(Boolean))]
+        // Keep a "#/route" (hash-routed apps): without it every link read "/" (v4 Toolshop).
+        accountPaths = [...new Set(hrefs.map((h) => { try { const u = new URL(h); return u.pathname + u.search + (u.hash.startsWith('#/') ? u.hash : ''); } catch { return null; } }).filter(Boolean))]
           .filter((p) => ACCOUNT_RE.test(p) && !/log-?out|sign-?out|delete|remove/i.test(p)).slice(0, 8);
+        // Account links often live in a closed user menu, not in the page:
+        // try the usual addresses, kept only if they do not bounce to sign-in or home.
+        if (!accountPaths.length) {
+          const hashed = /#\//.test(pageA.url());
+          const guesses = ['/account', '/account/orders', '/account/invoices', '/account/profile', '/my-account', '/orders', '/profile'];
+          for (const g of guesses) {
+            const p = hashed ? '/#' + g : g;
+            try {
+              await pageA.goto(new URL(p, baseUrl + '/').href, { waitUntil: 'networkidle', timeout: 10000 }).catch(() => {});
+              await pageA.waitForTimeout(1200);
+              const at = new URL(pageA.url());
+              const where = hashed ? at.hash.slice(1) : at.pathname;
+              if (where.replace(/\/$/, '') === g && !/log-?in|sign-?in|auth/i.test(where)) accountPaths.push(p);
+            } catch {}
+            if (accountPaths.length >= 5) break;
+          }
+        }
       } catch {}
     }
     const navPaths = [...new Set([...accountPaths, ...Object.values(appKnowledge.navigation || {}).map(n => n.path).slice(0, 8)])].slice(0, 14);
