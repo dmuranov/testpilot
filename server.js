@@ -7,6 +7,7 @@ import { classifyFailure, summarizeFindings, isConfirmedAppBug, Category, Confid
 import { parseScopeCap, shouldFlagDropdownDivergence, isCommitStep, classifyCommit, isPublicPath, isConfirmedPublic, isAuthReplayEndpoint, corsVerdict, noAuthVerdict, crossTenantVerdict, stampFinding, scanForSecrets, isStaticAsset, extractSupabaseConfig, supabaseTablesFromSpec, supabaseTablesFromTraffic, rlsReadVerdict, requestKey, endpointKey, isReadRequest, extractRecordIdentity, findLeakedIdentity, prioritizeEndpoints, fabricateLoginBody, isIdorCandidate, bodyHasData } from './routes/sec-classify.js';
 import { detectUndisclosedRename, renameDisclosureNote, terminalVerifyDiagnostics, summaryLooksBlocked } from './routes/done-gates.js';
 import psl from 'psl';
+import { wrongItemLanding } from './lib/click-landing.js';
 import { loadRecipe, saveRecipe, shouldCaptureRun, isReplayableAction, replayStepHeld, stepIdentity, recipeKey, EMAIL_TOKEN, PASSWORD_TOKEN } from './routes/recipes.js';
 import { assertPublicUrl } from './routes/ssrf.js';
 import { alertOnboardingIssue, watchOnboarding, onOnboardingFailure, isInternal as isInternalEmail } from './lib/onboarding-alert.js';
@@ -10142,6 +10143,29 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
       } catch (e) {
         outcome = `Error: ${e.message.substring(0, 80)}`;
         status = 'retry';
+      }
+
+      // WRONG-ITEM LANDING: a click on a named item that opened a page about a
+      // DIFFERENT item of the same kind (clicked "Apple Juice", got the Banana
+      // Juice page — Saleor 2026-12-18) is not a pass. Marked as a retry so it
+      // isn't counted, isn't saved into the recipe, and a replay that drifts
+      // the same way gives up on the recipe (held=false below).
+      if (action.action === 'click' && status === 'pass' && action.target) {
+        try {
+          const prevUrl = result.steps.length ? result.steps[result.steps.length - 1].url : '';
+          const nowUrl = page.url();
+          if (prevUrl && nowUrl !== prevUrl) {
+            const landed = await page.evaluate(() => ({
+              heading: (document.querySelector('main h1, h1')?.innerText || '').trim().slice(0, 200),
+              title: document.title || '',
+            })).catch(() => null);
+            const wrong = landed && wrongItemLanding(action.target, { ...landed, url: nowUrl });
+            if (wrong) {
+              outcome = `WRONG ITEM — you clicked "${wrong.expected}" but the page that opened is "${wrong.got}". Go back and click the item named exactly "${wrong.expected}" (check the name on the page before clicking). Do not continue with "${wrong.got}".`;
+              status = 'retry'; needsReflection = true;
+            }
+          }
+        } catch {}
       }
 
       // Take screenshot after action
