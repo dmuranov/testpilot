@@ -1204,6 +1204,13 @@ async function report(testId) {
   step('report', r.status || '');
   const bugs = Array.isArray(r.bugs) ? r.bugs : [];
   const status = r.status || '';
+  // The goal check found that part of the request did not happen (or happened
+  // differently): not a pass, and not a proven bug in the app either.
+  const gc = r.goalCheck || {};
+  if (!bugs.length && r.summary && r.summary.goalNotMet && !r.summary.stuckAt) {
+    say(`<p><b>I could not confirm this test did what you asked.</b></p><p>What did not happen: ${esc(r.summary.goalNotMet)}</p>${gc.proof ? `<p class="muted">What the screens did show: ${esc(gc.proof)}</p>` : ''}<p>Try that part yourself. If it goes wrong for you too, that is a problem in your app; if it works for you, tell me and I will look at what I did wrong.</p>`, 'err');
+    return paid() ? whatNext(r, false) : upsell(false);
+  }
   // Stuck on a click that did nothing: neither a pass nor a proven bug.
   if (!bugs.length && r.summary && r.summary.stuckAt) {
     say(`<p><b>I could not finish this test.</b> I got as far as <b>${esc(r.summary.stuckAt)}</b>: I clicked it more than once and the page stayed the same, so I could not check the rest.</p><p>Try that step yourself. If nothing happens for you either, that is a problem in your app; if it works for you, tell me and I will look at what I did wrong.</p>`, 'err');
@@ -1212,7 +1219,7 @@ async function report(testId) {
   // completed_with_unverified is a pass too: the flow worked, one check could not
   // be fully confirmed (it used to read as "stopped before a verdict").
   if (!bugs.length && ['completed', 'completed_with_unverified'].includes(status)) {
-    say(`<p><b>Everything in this test worked.</b> ✅ ${esc((r.steps || []).length || (r.roles || []).reduce((n, x) => n + ((x.result || {}).steps || []).length, 0))} steps, no problems found.</p>${r.reachedPaymentStep ? '<p>I went all the way to the payment step and stopped there: nothing was paid or ordered.</p>' : ''}${status === 'completed_with_unverified' ? '<p class="muted">One check could not be fully confirmed from the page, so take a quick look yourself if it matters.</p>' : ''}`);
+    say(`<p><b>Everything in this test worked.</b> ✅ ${esc((r.steps || []).length || (r.roles || []).reduce((n, x) => n + ((x.result || {}).steps || []).length, 0))} steps, no problems found.</p>${gc.met === 'yes' && gc.proof ? `<p>How I know: ${esc(gc.proof)}</p>` : ''}${r.reachedPaymentStep ? '<p>I went all the way to the payment step and stopped there: nothing was paid or ordered.</p>' : ''}${status === 'completed_with_unverified' ? (r.summary && r.summary.goalUnproven ? `<p class="muted">I could not see proof of this part on the screen, so check it yourself: ${esc(r.summary.goalUnproven)}</p>` : '<p class="muted">One check could not be fully confirmed from the page, so take a quick look yourself if it matters.</p>') : ''}`);
     return paid() ? whatNext(r, true) : upsell(false);
   }
   if (!bugs.length) {
@@ -1458,7 +1465,7 @@ function stopReasons(r) {
     // blockedReason is an object { description, ... }; nextStep.text says what to do.
     const br = x.blockedReason && typeof x.blockedReason === 'object' ? x.blockedReason.description : x.blockedReason;
     // The reason is cut at a sentence end (never mid-word); what to do is always kept whole.
-    const why = cutSentence(String(br || x.error || (failed && failed.outcome) || (x.summary && x.summary.stuckAt ? 'I got as far as ' + x.summary.stuckAt + ' and the page stopped changing.' : '')), 400);
+    const why = cutSentence(String(br || x.error || (x.summary && x.summary.goalNotMet ? 'What did not happen: ' + x.summary.goalNotMet : '') || (failed && failed.outcome) || (x.summary && x.summary.stuckAt ? 'I got as far as ' + x.summary.stuckAt + ' and the page stopped changing.' : '')), 400);
     const next = x.nextStep && x.nextStep.text ? cutSentence(String(x.nextStep.text), 400) : '';
     return why && next ? why + ' What to do: ' + next : why || next;
   };

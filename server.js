@@ -8,6 +8,7 @@ import { parseScopeCap, shouldFlagDropdownDivergence, isCommitStep, classifyComm
 import { detectUndisclosedRename, renameDisclosureNote, terminalVerifyDiagnostics, summaryLooksBlocked } from './routes/done-gates.js';
 import psl from 'psl';
 import { wrongItemLanding } from './lib/click-landing.js';
+import { stepCheckPrompt, parseStepCheck, wantsStepCheck, goalCheckPrompt, parseGoalCheck, goalShots } from './lib/ai-judge.js';
 import { loadRecipe, saveRecipe, shouldCaptureRun, isReplayableAction, replayStepHeld, stepIdentity, recipeKey, EMAIL_TOKEN, PASSWORD_TOKEN } from './routes/recipes.js';
 import { assertPublicUrl } from './routes/ssrf.js';
 import { alertOnboardingIssue, watchOnboarding, onOnboardingFailure, isInternal as isInternalEmail } from './lib/onboarding-alert.js';
@@ -8535,6 +8536,7 @@ What is your first action?`,
     let consecutiveIdenticalScreens = 0;
     let forceBlockedDoneReason = null; // set by the frozen-screen HARD stop below; consumed at the top of the next loop iteration (same override pattern as the SCOPE GUARD)
     let needsReflection = false; // set by stuckness detectors; consumed at end of turn
+    const stepCheckWrongs = new Map(); // AI step check: WRONG verdicts per click target
     const recentFailedClicks = new Map(); // normalized click target → {step,count}. Circuit-breaker: a not-found click (esp. a modal "×") must not spiral into dozens of identical failed retries.
     const reflectionCooldown = { lastTurn: -3 }; // throttle so the Opus rescue fires at most once per 3 turns
     const recentFills = new Map(); // normalized fieldKey:value → stepNum. Blocks redundant fills (same field + same value) at the EXECUTION LAYER. Whitespace evasion is defeated by stripping non-alphanumerics in the key. The earlier field-fill cap and cooldown were ROLLED BACK — they introduced multi-row regressions (Row 2's "Cantidad" normalizes to the same key as Row 1's, so legitimate fills on the second row got blocked as "duplicates"). Layer 1 dedup alone catches the actual fill-spam pattern without over-blocking.
@@ -10171,6 +10173,45 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
       // Take screenshot after action
       screenshot = await takeScreenshot(page, `${testId}-after-${stepNum}`);
 
+      // AI STEP CHECK (lib/ai-judge.js): a click "passed" only because it did
+      // not throw. Look at the screen and ask whether it did what the tester
+      // meant. Only a clear WRONG turns it into a retry; after two WRONGs on
+      // the same target the executor's verdict stands (a judge that keeps
+      // disagreeing must not stall the run) and the step is marked disputed.
+      let stepCheck = null;
+      if (wantsStepCheck(action, status) && process.env.TESTPILOT_STEP_CHECK !== 'off') {
+        try {
+          const shotBuf = await fs.readFile(path.join(SCREENSHOT_DIR, screenshot.split('/').pop()));
+          const img = pngImageBlock(shotBuf);
+          if (img) {
+            const prevUrl = result.steps.length ? result.steps[result.steps.length - 1].url : '';
+            const resp = await withRetry(() => getClient(apiKey).messages.create({
+              model: 'claude-haiku-4-5',
+              max_tokens: 120,
+              messages: [{ role: 'user', content: [img, { type: 'text', text: stepCheckPrompt({
+                scenario, intent: agentIntent, target: action.target || action.value || '',
+                outcome, urlBefore: prevUrl, urlAfter: (() => { try { return page.url(); } catch { return ''; } })(),
+              }) }] }],
+            }), { label: `step-check-${stepNum}` });
+            stepCheck = parseStepCheck(resp.content?.[0]?.text);
+            if (stepCheck.verdict === 'WRONG') {
+              const key = String(action.target || '').toLowerCase().trim();
+              const n = (stepCheckWrongs.get(key) || 0) + 1;
+              stepCheckWrongs.set(key, n);
+              if (n <= 2) {
+                outcome = `DID NOT WORK AS MEANT — after clicking "${String(action.target || '').slice(0, 80)}" the screen shows: ${stepCheck.saw || 'something other than what you meant'}. Look at the screen, then do the step again the right way (or go back first). Do not count this step as done.`;
+                status = 'retry'; needsReflection = true;
+              } else {
+                stepCheck.verdict = 'DISPUTED';
+              }
+            }
+          }
+        } catch (e) {
+          // The check itself failed (API, file): the executor's verdict stands.
+          stepCheck = { verdict: 'UNCHECKED', saw: '' };
+        }
+      }
+
       // FROZEN-SCREEN check (see lastScreenshotHash decl above). Only for
       // actions expected to visibly change something — scroll/verify/done/
       // wait_save/navigate are exempt (a scroll already at the bottom, or two
@@ -10209,6 +10250,7 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
         // often expectChange:false actually fires instead of that being
         // invisible.
         ...(sanityCheck ? { sanityCheck } : {}),
+        ...(stepCheck ? { stepCheck } : {}),
         // End-to-End Flow Test milestone tag — set regardless of paymentMode so
         // the report can point at "this is the checkout/booking step" even when
         // the run didn't stop there (test-card mode, or a plain scenario test
@@ -10779,10 +10821,36 @@ Then the JSON action object on the next line.`;
       // Stopped because one control left the screen frozen 5 times in a row.
       if (!result.summary.stuckAt && result.frozenAt) result.summary.stuckAt = result.frozenAt;
     }
-    result.status = result.summary.stuckAt && bugs === 0 ? 'incomplete'
+    // AI GOAL CHECK (lib/ai-judge.js): "done" with no confirmed bug used to be
+    // a pass. Now a pass needs proof on screen for every part of the user's
+    // request. "no" -> incomplete with what is missing; "unsure" -> pass with
+    // a visible "could not confirm" note. If the check itself fails, the old
+    // verdict stands (and says so in result.goalCheck).
+    if (doneCalled && !blockedDone && !result.summary.stuckAt && bugs === 0 && process.env.TESTPILOT_GOAL_CHECK !== 'off') {
+      try {
+        emitStep(testId, { type: 'info', message: 'Checking the screens against what you asked for…' });
+        const content = [];
+        for (const s of goalShots(result.steps)) {
+          try {
+            const img = pngImageBlock(await fs.readFile(path.join(SCREENSHOT_DIR, String(s.screenshot).split('/').pop())));
+            if (img) { content.push({ type: 'text', text: `Screenshot after step ${s.step} (${s.action}):` }); content.push(img); }
+          } catch {}
+        }
+        content.push({ type: 'text', text: goalCheckPrompt({ scenario, steps: result.steps, stopBeforePay: credentials?.paymentMode === 'stop-before-pay' }) });
+        const resp = await withRetry(() => getClient(apiKey).messages.create({
+          model: 'claude-sonnet-5', max_tokens: 400, messages: [{ role: 'user', content }],
+        }), { label: 'goal-check' });
+        result.goalCheck = parseGoalCheck(resp.content?.[0]?.text);
+        if (result.goalCheck.met === 'no') result.summary.goalNotMet = result.goalCheck.missing || 'part of what you asked for did not happen';
+        if (result.goalCheck.met === 'unsure') result.summary.goalUnproven = result.goalCheck.missing || 'part of what you asked for could not be confirmed on screen';
+      } catch (e) {
+        result.goalCheck = { met: 'unchecked', proof: '', missing: '', error: String(e.message || e).slice(0, 120) };
+      }
+    }
+    result.status = (result.summary.stuckAt || result.summary.goalNotMet) && bugs === 0 ? 'incomplete'
       : blockedDone && bugs === 0 ? 'blocked'
       : doneCalled && bugs > 0 ? 'completed_with_bugs'
-      : doneCalled && fsum.uncertain > 0 ? 'completed_with_unverified'
+      : doneCalled && (fsum.uncertain > 0 || result.summary.goalUnproven) ? 'completed_with_unverified'
       : doneCalled ? 'completed'
       : bugs > 0 ? 'blocked' : 'incomplete';
     result.completedAt = new Date().toISOString();
@@ -10923,10 +10991,10 @@ Output structure (exact sections, max 220 words total):
       syncDoneLine();
       if (reconciled) {
         result.summary.bugs = bugs;
-        result.status = result.summary.stuckAt && bugs === 0 ? 'incomplete'
+        result.status = (result.summary.stuckAt || result.summary.goalNotMet) && bugs === 0 ? 'incomplete'
           : blockedDone && bugs === 0 ? 'blocked'
           : doneCalled && bugs > 0 ? 'completed_with_bugs'
-          : doneCalled && fsum.uncertain > 0 ? 'completed_with_unverified'
+          : doneCalled && (fsum.uncertain > 0 || result.summary.goalUnproven) ? 'completed_with_unverified'
           : doneCalled ? 'completed'
           : bugs > 0 ? 'blocked' : 'incomplete';
       }
