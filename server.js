@@ -10193,7 +10193,7 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
                 outcome, urlBefore: prevUrl, urlAfter: (() => { try { return page.url(); } catch { return ''; } })(),
               }) }] }],
             }), { label: `step-check-${stepNum}` });
-            stepCheck = parseStepCheck(resp.content?.[0]?.text);
+            stepCheck = parseStepCheck((resp.content || []).find((b) => b.type === 'text')?.text);
             if (stepCheck.verdict === 'WRONG') {
               const key = String(action.target || '').toLowerCase().trim();
               const n = (stepCheckWrongs.get(key) || 0) + 1;
@@ -10826,7 +10826,11 @@ Then the JSON action object on the next line.`;
     // request. "no" -> incomplete with what is missing; "unsure" -> pass with
     // a visible "could not confirm" note. If the check itself fails, the old
     // verdict stands (and says so in result.goalCheck).
-    if (doneCalled && !blockedDone && !result.summary.stuckAt && bugs === 0 && process.env.TESTPILOT_GOAL_CHECK !== 'off') {
+    // A function, because it must also run when the AI analysis below clears
+    // the run's bugs to 0 (live 2026-12-20: Polymer and LambdaTest passed with
+    // no goal check because their bugs were reconciled away afterwards).
+    const runGoalCheck = async () => {
+    if (!result.goalCheck && doneCalled && !blockedDone && !result.summary.stuckAt && bugs === 0 && process.env.TESTPILOT_GOAL_CHECK !== 'off') {
       try {
         emitStep(testId, { type: 'info', message: 'Checking the screens against what you asked for…' });
         const content = [];
@@ -10838,15 +10842,20 @@ Then the JSON action object on the next line.`;
         }
         content.push({ type: 'text', text: goalCheckPrompt({ scenario, steps: result.steps, stopBeforePay: credentials?.paymentMode === 'stop-before-pay' }) });
         const resp = await withRetry(() => getClient(apiKey).messages.create({
-          model: 'claude-sonnet-5', max_tokens: 400, messages: [{ role: 'user', content }],
+          // Thinking off, as for every other Sonnet call here: with it on, the
+          // first content block is the model's reasoning, not the JSON answer
+          // (live 2026-12-20: every goal check read as "unsure" with no text).
+          model: 'claude-sonnet-5', max_tokens: 600, thinking: { type: 'disabled' }, messages: [{ role: 'user', content }],
         }), { label: 'goal-check' });
-        result.goalCheck = parseGoalCheck(resp.content?.[0]?.text);
+        result.goalCheck = parseGoalCheck((resp.content || []).find((b) => b.type === 'text')?.text);
         if (result.goalCheck.met === 'no') result.summary.goalNotMet = result.goalCheck.missing || 'part of what you asked for did not happen';
         if (result.goalCheck.met === 'unsure') result.summary.goalUnproven = result.goalCheck.missing || 'part of what you asked for could not be confirmed on screen';
       } catch (e) {
         result.goalCheck = { met: 'unchecked', proof: '', missing: '', error: String(e.message || e).slice(0, 120) };
       }
     }
+    };
+    await runGoalCheck();
     result.status = (result.summary.stuckAt || result.summary.goalNotMet) && bugs === 0 ? 'incomplete'
       : blockedDone && bugs === 0 ? 'blocked'
       : doneCalled && bugs > 0 ? 'completed_with_bugs'
@@ -10991,6 +11000,7 @@ Output structure (exact sections, max 220 words total):
       syncDoneLine();
       if (reconciled) {
         result.summary.bugs = bugs;
+        await runGoalCheck();
         result.status = (result.summary.stuckAt || result.summary.goalNotMet) && bugs === 0 ? 'incomplete'
           : blockedDone && bugs === 0 ? 'blocked'
           : doneCalled && bugs > 0 ? 'completed_with_bugs'
