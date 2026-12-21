@@ -1219,7 +1219,13 @@ async function report(testId) {
   // completed_with_unverified is a pass too: the flow worked, one check could not
   // be fully confirmed (it used to read as "stopped before a verdict").
   if (!bugs.length && ['completed', 'completed_with_unverified'].includes(status)) {
-    say(`<p><b>Everything in this test worked.</b> ✅ ${esc((r.steps || []).length || (r.roles || []).reduce((n, x) => n + ((x.result || {}).steps || []).length, 0))} steps, no problems found.</p>${gc.met === 'yes' && gc.proof ? `<p>How I know: ${esc(gc.proof)}</p>` : ''}${r.reachedPaymentStep ? '<p>I went all the way to the payment step and stopped there: nothing was paid or ordered.</p>' : ''}${status === 'completed_with_unverified' ? (r.summary && r.summary.goalUnproven ? `<p class="muted">I could not see proof of this part on the screen, so check it yourself: ${esc(r.summary.goalUnproven)}</p>` : '<p class="muted">One check could not be fully confirmed from the page, so take a quick look yourself if it matters.</p>') : ''}`);
+    // A goal the final check could not prove must not open with a green "everything worked":
+    // the doubt goes in the headline, not in small grey text under it.
+    const unproven = status === 'completed_with_unverified' && r.summary && r.summary.goalUnproven;
+    const nSteps = (r.steps || []).length || (r.roles || []).reduce((n, x) => n + ((x.result || {}).steps || []).length, 0);
+    say(`${unproven
+      ? `<p><b>Mostly worked, but I could not confirm one part.</b> ${esc(nSteps)} steps, no problems found.</p><p>What I could not see on the screen: ${esc(r.summary.goalUnproven)}</p><p>Check that part yourself. If it is wrong for you, that is a problem in your app.</p>`
+      : `<p><b>Everything in this test worked.</b> ✅ ${esc(nSteps)} steps, no problems found.</p>`}${gc.met === 'yes' && gc.proof ? `<p>How I know: ${esc(gc.proof)}</p>` : ''}${r.reachedPaymentStep ? '<p>I went all the way to the payment step and stopped there: nothing was paid or ordered.</p>' : ''}${status === 'completed_with_unverified' && !unproven ? '<p class="muted">One check could not be fully confirmed from the page, so take a quick look yourself if it matters.</p>' : ''}`);
     return paid() ? whatNext(r, true) : upsell(false);
   }
   if (!bugs.length) {
@@ -1480,6 +1486,7 @@ async function historyOne(t) {
   const bugs = Array.isArray(r.bugs) ? r.bugs : [];
   say(`<p><b>${esc(appHost(t.appId))}</b>, ${esc(when(t.startedAt))}</p><p>What it checked: ${esc(plainScenario(t.scenario).slice(0, 500))}</p>`
     + (bugs.length ? `<p>It found <b>${bugs.length} problem${bugs.length === 1 ? '' : 's'}</b>:</p>${bugs.map((b, i) => `<div class="problem"><b>${i + 1}.</b> ${b.role ? `<span class="tag">${esc(b.role)}</span> ` : ''}${esc(plainProblem(b.description || b))}</div>`).join('')}`
+      : (r.status || t.status) === 'completed_with_unverified' && r.summary && r.summary.goalUnproven ? `<p><b>Mostly worked, but one part was not confirmed.</b> ${esc((r.steps || []).length)} steps, no problems found.</p><p>Not confirmed: ${esc(r.summary.goalUnproven)}</p>`
       : ['completed', 'completed_with_unverified'].includes(r.status || t.status) ? `<p><b>Everything in this test worked.</b> ✅ ${esc((r.steps || []).length)} steps, no problems found.</p>`
       : `<p>This test stopped before it could give a verdict.</p>${stopReasons(r).map((x) => `<div class="problem">${x.role ? `<span class="tag">${esc(x.role)}</span> ` : ''}${esc(x.text)}</div>`).join('')}`));
   menu('<p>What next?</p>', [{ label: 'Back to the list', desc: '', act: historyList }, { label: 'Pick an app', desc: '', act: () => welcomeBack(true) }]);
