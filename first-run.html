@@ -471,9 +471,10 @@ async function gotNumber() {
   // Words instead of a number: which item do they mean, or what are they asking?
   const seq = menuSeq, items = st.menu;
   me(raw); box.value = '';
-  const u = await understand('menu', raw, { title: st.menuTitle, options: items.map((it) => ({ label: it.label, desc: it.desc || '' })) });
+  const u = await understand('menu', raw, { title: st.menuTitle, options: items.map((it) => ({ label: it.label, desc: it.desc || '' })), canDescribe: items.some((it) => it.act === ownTest) });
   if (seq !== menuSeq || !numberHandler) return;   // the chat moved on meanwhile
   if (u.action === 'choose' && items[u.index - 1]) { say(`<p class="muted">${esc(items[u.index - 1].label)}.</p>`); return items[u.index - 1].act(); }
+  if (u.action === 'describe') return confirmOwn(raw);
   if (u.action === 'answer') return say(`<p>${esc(u.reply)}</p><p class="muted">Pick one from the list above: its number, or in your own words.</p>`);
   say(`<p>I did not understand that. Pick a number from 1 to ${items.length}, or say it another way.</p>`, 'err');
 }
@@ -736,11 +737,29 @@ function gotOwn() {
   const words = v.split(/\s+/).filter(Boolean).length;
   // "You write it", or only a few words: I write the scenario and ask before I run it.
   if (words < 6 || (HANDS_BACK.test(v) && words <= 16)) { me(v); return draftScenario('journey', HANDS_BACK.test(v) ? '' : v, (s) => run(s), ownTest); }
-  if (!paid() && words > 100) return say('<p>The free test takes up to 100 words. Can you make it shorter?</p>', 'err');
-  // The whole app, not one flow ("check everything in the summary" is one flow).
-  if (/\b(test everything|every (button|page|link)|whole app|entire app|all (buttons|pages|links))\b/i.test(v)) return say('<p>That is the whole app, not one flow. Pick <b>Click-everything check</b> for that, or describe one flow.</p>', 'err');
+  const no = ownProblem(v);
+  if (no) return say(no, 'err');
   me(v); step('test_chosen', 'own');
   run(v);
+}
+// Why a described flow cannot run as it is, or '' when it can.
+function ownProblem(v) {
+  if (!paid() && v.split(/\s+/).filter(Boolean).length > 100) return '<p>The free test takes up to 100 words. Can you make it shorter?</p>';
+  // The whole app, not one flow ("check everything in the summary" is one flow).
+  if (/\b(test everything|every (button|page|link)|whole app|entire app|all (buttons|pages|links))\b/i.test(v)) return '<p>That is the whole app, not one flow. Pick <b>Click-everything check</b> for that, or describe one flow.</p>';
+  return '';
+}
+// The flow typed straight into the list of tests, without picking Journey test
+// first. Asked before it runs: a misread sentence must not use up a test.
+function confirmOwn(v) {
+  const no = ownProblem(v);
+  if (no) return say(no, 'err');
+  if (v.split(/\s+/).filter(Boolean).length < 6) return draftScenario('journey', v, (s) => run(s), ownTest);
+  menu('<p>I will test exactly what you described. Shall I run it?</p>', [
+    { label: 'Run it', desc: '', act: () => { step('test_chosen', 'own'); run(v); } },
+    { label: 'Change it', desc: 'Edit your description first.', act: () => { ownTest(); const box = document.getElementById('sc'); if (box) box.value = v.slice(0, 600); } },
+    { label: 'Pick another test', desc: 'Back to the list.', act: showChoices },
+  ]);
 }
 // Written from what I saw in the app, around the client's few words when they
 // gave some. Shown first: nothing runs until they say so.
