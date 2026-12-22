@@ -7,14 +7,16 @@ import { classifyFailure, summarizeFindings, isConfirmedAppBug, Category, Confid
 import { parseScopeCap, shouldFlagDropdownDivergence, isCommitStep, classifyCommit, isPublicPath, isConfirmedPublic, isAuthReplayEndpoint, corsVerdict, noAuthVerdict, crossTenantVerdict, stampFinding, scanForSecrets, isStaticAsset, extractSupabaseConfig, supabaseTablesFromSpec, supabaseTablesFromTraffic, rlsReadVerdict, requestKey, endpointKey, isReadRequest, extractRecordIdentity, findLeakedIdentity, prioritizeEndpoints, fabricateLoginBody, isIdorCandidate, bodyHasData } from './routes/sec-classify.js';
 import { detectUndisclosedRename, renameDisclosureNote, terminalVerifyDiagnostics, summaryLooksBlocked } from './routes/done-gates.js';
 import psl from 'psl';
-import { wrongItemLanding } from './lib/click-landing.js';
+import { wrongItemLanding, isSamePageJump } from './lib/click-landing.js';
+import { keepEntryQuery } from './lib/entry-query.js';
+import { pickNativeSelect } from './lib/native-select.js';
 import { stepCheckPrompt, parseStepCheck, wantsStepCheck, goalCheckPrompt, parseGoalCheck, goalShots } from './lib/ai-judge.js';
 import { loadRecipe, saveRecipe, shouldCaptureRun, isReplayableAction, replayStepHeld, stepIdentity, recipeKey, EMAIL_TOKEN, PASSWORD_TOKEN } from './routes/recipes.js';
 import { assertPublicUrl } from './routes/ssrf.js';
 import { alertOnboardingIssue, watchOnboarding, onOnboardingFailure, isInternal as isInternalEmail } from './lib/onboarding-alert.js';
 import { RUN_MODE, isInternalAddress } from './lib/local-run.js';
 import { matchesText } from './lib/text-match.js';
-import { quickRead, understandPrompt, parseUnderstanding, appDigest, scenarioPrompt, parseScenario, makeLimiter } from './lib/chat-understand.js';
+import { quickRead, looksLikeFlow, understandPrompt, parseUnderstanding, appDigest, scenarioPrompt, parseScenario, makeLimiter } from './lib/chat-understand.js';
 import { userScenarioWords, FREE_RUN_WORD_LIMIT } from './lib/scenario-words.js';
 import { sendResend, canSend } from './lib/resend.js';
 import { createFreeRunAllowance } from './lib/free-runs.js';
@@ -4205,52 +4207,7 @@ async function selectFromDropdown(page, triggerText, optionText) {
   // matching <select> and drive it directly before any custom-dropdown logic.
   {
     const wantsAnyN = !(optionText || '').trim() || /^(any|first|the first|whichever|some|cualquier|primer|el primero|alg[uú]n|alguno)\b/i.test((optionText || '').trim());
-    const picked = await page.evaluate(({ label, want, anyMode, ctx }) => {
-      const STOP = new Set(['select','selecciona','seleccionar','seleccione','choose','elegir','elige','elija','escoge','escoger','wählen','auswählen','scegli','choisir','sélectionner','the','a','an','un','una','el','la','los','las','de','del','dropdown','field','campo','menu','list','lista','please','por','favor','from','to','in']);
-      const toks = s => (s || '').toLowerCase().replace(/[^a-záéíóúñü\s]/gi,' ').split(/\s+/).filter(w => w && !STOP.has(w));
-      const isPlaceholder = (o) => o.value === '' || /seleccion|select|choose|choisir|--|elij|elig|escog|auswäh/i.test((o.textContent||'').trim());
-      let selects = [...document.querySelectorAll('select')].filter(s => !s.disabled && s.offsetParent !== null && s.options.length);
-      // A named item ("[Ciotola in maiolica]"): only the select picked for it.
-      if (ctx) { const mine = selects.filter((s) => s.hasAttribute('data-tp-pick')); if (mine.length) selects = mine; }
-      if (!selects.length) return null;
-      const wantToks = toks(label);
-      let best = null, bestScore = -1;
-      for (const s of selects) {
-        const hay = new Set();
-        let lab = '';
-        if (s.id) { const le = document.querySelector(`label[for="${CSS.escape(s.id)}"]`); if (le) lab = le.textContent || ''; }
-        if (!lab) lab = s.getAttribute('aria-label') || '';
-        if (!lab) { let g = s; for (let d = 0; d < 3 && g; d++, g = g.parentElement) { const l = g.querySelector('label'); if (l && l.textContent.trim()) { lab = l.textContent; break; } } }
-        toks(lab).forEach(t => hay.add(t));
-        for (const o of s.options) toks(o.textContent).forEach(t => hay.add(t));
-        const score = wantToks.filter(w => hay.has(w)).length;
-        if (score > bestScore) { bestScore = score; best = s; }
-      }
-      // No token signal from the trigger text → only proceed when there's exactly
-      // one real select on screen, so we never hijack an unrelated one.
-      if (bestScore <= 0) { if (selects.length === 1) best = selects[0]; else return null; }
-      if (!best) return null;
-      const real = [...best.options].filter(o => !isPlaceholder(o));
-      if (!real.length) return null;
-      let chosen = null;
-      if (anyMode) {
-        chosen = real[0];
-      } else {
-        const w = (want || '').toLowerCase().trim();
-        chosen = real.find(o => (o.textContent || '').toLowerCase().trim() === w)
-              || real.find(o => (o.value || '').toLowerCase().trim() === w)
-              || real.find(o => { const t = (o.textContent || '').toLowerCase().trim(); return t && (t.includes(w) || w.includes(t)); });
-        if (!chosen) {
-          const wt = new Set(w.replace(/[^a-z0-9áéíóúñü ]/gi,' ').split(/\s+/).filter(x => x.length > 2));
-          let bo = null, bs = 0;
-          for (const o of real) { const tt = (o.textContent || '').toLowerCase().replace(/[^a-z0-9áéíóúñü ]/gi,' ').split(/\s+/); const sc = tt.filter(x => wt.has(x)).length; if (sc > bs) { bs = sc; bo = o; } }
-          chosen = bo;
-        }
-      }
-      if (!chosen) return { available: real.map(o => (o.textContent || '').trim()).filter(Boolean).slice(0, 25) };
-      best.setAttribute('data-tp-nselect', '1');
-      return { value: chosen.value || null, text: (chosen.textContent || '').trim() };
-    }, { label: triggerText, want: optionText, anyMode: wantsAnyN, ctx: triggerCtx }).catch(() => null);
+    const picked = await page.evaluate(pickNativeSelect, { label: triggerText, want: optionText, anyMode: wantsAnyN, ctx: triggerCtx }).catch(() => null);
 
     if (picked && (picked.value !== undefined && picked.value !== null || picked.text)) {
       const nsel = page.locator('[data-tp-nselect]').first();
@@ -5445,6 +5402,7 @@ async function crawlApp(appId, url, credentials, description, apiKey, onProgress
     url = appEntryUrl(nav.attemptedUrl || url, nav.urlUsed);
     appKnowledge.url = url;
     learnAppOrigin = new URL(url).origin;
+    keepEntryQuery(page, url);
     // Gated on where we actually LANDED, not which scheme we attempted — a
     // server that 301s http → https is encrypted, and shouldn't get flagged.
     if (new URL(url).protocol === 'http:' && credentials?.email) {
@@ -8161,6 +8119,7 @@ async function runAgentTest(testId, appKnowledge, scenario, credentials, apiKey)
   };
   testResults.set(testId, result);
   const baseUrl = new URL(appKnowledge.url).origin;
+  keepEntryQuery(page, appKnowledge.url);   // "/" stays the link the client pasted, query included
 
   // Heartbeat: some steps (a slow vision/model call, a multi-strategy
   // selectFromDropdown, an API backoff) run 30–100s with NO emitStep in
@@ -10156,7 +10115,7 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
         try {
           const prevUrl = result.steps.length ? result.steps[result.steps.length - 1].url : '';
           const nowUrl = page.url();
-          if (prevUrl && nowUrl !== prevUrl) {
+          if (prevUrl && nowUrl !== prevUrl && !isSamePageJump(prevUrl, nowUrl)) {
             const landed = await page.evaluate(() => ({
               heading: (document.querySelector('main h1, h1')?.innerText || '').trim().slice(0, 200),
               title: document.title || '',
@@ -15352,19 +15311,22 @@ app.post('/api/chat/understand', async (req, res) => {
   const session = sessions.get(req.cookies?.tpsession);
   const known = { email: String(session?.email || req.body?.known?.email || '').slice(0, 200), app: String(req.body?.known?.app || '').slice(0, 300) };
   const options = (Array.isArray(req.body?.options) ? req.body.options : []).slice(0, 45).map((o) => ({ label: String(o?.label || '').slice(0, 80), desc: String(o?.desc || '').slice(0, 140) }));
-  const ctx = { known, options, title: String(req.body?.title || '').slice(0, 300) };
+  const ctx = { known, options, title: String(req.body?.title || '').slice(0, 300), canDescribe: req.body?.canDescribe === true };
   const quick = quickRead(q, text, ctx);
   if (quick) return res.json(quick);
+  // Claude out of reach or unsure: a long statement is still a flow to test.
+  const unsure = q === 'menu' && looksLikeFlow(text, ctx) ? { action: 'describe' } : { action: 'unclear' };
   try {
-    if (!understandLimit(session?.email || clientIpOf(req)) || !(await chatAiAvailable())) return res.json({ action: 'unclear' });
+    if (!understandLimit(session?.email || clientIpOf(req)) || !(await chatAiAvailable())) return res.json(unsure);
     const resp = await getClient(process.env.ANTHROPIC_SUPPORT_KEY).messages.create({
       model: 'claude-haiku-4-5', max_tokens: 200,
       messages: [{ role: 'user', content: understandPrompt(q, text, ctx) }],
     }, { timeout: 15_000, maxRetries: 0 });
-    res.json(parseUnderstanding(q, (resp.content || []).find((b) => b.type === 'text')?.text, ctx));
+    const read = parseUnderstanding(q, (resp.content || []).find((b) => b.type === 'text')?.text, ctx);
+    res.json(read.action === 'unclear' ? unsure : read);
   } catch (e) {
     console.warn('[chat-understand] failed:', String(e.message).slice(0, 120));
-    res.json({ action: 'unclear' });
+    res.json(unsure);
   }
 });
 
