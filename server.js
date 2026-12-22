@@ -11,6 +11,9 @@ import { wrongItemLanding, isSamePageJump } from './lib/click-landing.js';
 import { keepEntryQuery } from './lib/entry-query.js';
 import { pickNativeSelect } from './lib/native-select.js';
 import { stepCheckPrompt, parseStepCheck, wantsStepCheck, goalCheckPrompt, parseGoalCheck, goalShots } from './lib/ai-judge.js';
+import { investigate, newLines, settleRun } from './lib/recheck.js';
+import { checkSiteUp, looksDown } from './lib/site-down.js';
+import { wrongTotal } from './lib/cart-math.js';
 import { loadRecipe, saveRecipe, shouldCaptureRun, isReplayableAction, replayStepHeld, stepIdentity, recipeKey, EMAIL_TOKEN, PASSWORD_TOKEN } from './routes/recipes.js';
 import { assertPublicUrl } from './routes/ssrf.js';
 import { alertOnboardingIssue, watchOnboarding, onOnboardingFailure, isInternal as isInternalEmail } from './lib/onboarding-alert.js';
@@ -471,6 +474,8 @@ function canonicalEmail(email) {
 }
 const BRAIN_FILE = './platform-maps/_global_brain.json';
 const MAX_AGENT_STEPS = 120;
+// What the up-to-5 extra tries (lib/recheck.js) may cost per run, on top of the run itself.
+const RECHECK_BUDGET_EUR = Number(process.env.TESTPILOT_RECHECK_BUDGET_EUR || 1);
 
 // ── MONTHLY FREE-TIER SPEND CEILING ───────────────────────────
 // Cap on the cumulative weighted token spend that can be charged to
@@ -8130,12 +8135,29 @@ async function runAgentTest(testId, appKnowledge, scenario, credentials, apiKey)
   // clear it; started once the loop begins.
   let heartbeat = null;
   let lastStepAt = Date.now();
+  let loginState = null;   // the signed-in state BEFORE the test touched anything; every recheck try starts from it
+  // The app itself is down: say that and stop. Nothing else in the run means anything.
+  const reportSiteDown = (why) => {
+    result.summary = { ...(result.summary || {}), passed: result.steps.filter((s) => s.status === 'pass').length, retries: 0, bugs: 0, completed: false, blocked: true, total: result.steps.length, siteDown: String(why || '').slice(0, 240) };
+    result.bugs = [];
+    result.goalCheck = undefined;
+    result.findings.push(classifyFailure({ cause: 'nav_timeout', step: result.steps.length, description: `The app is down: ${why}` }));
+    result.status = 'blocked';
+    result.analysis = `- Result: partial\n- What worked: nothing could be tested, the app is down (${why}).\n- Root-cause bugs: None\n- Recommendation: Bring the app back up, then run this test again.`;
+    result.completedAt = new Date().toISOString();
+    emitStep(testId, { type: 'summary', message: `Your app is down: ${why}`, summary: result.summary, analysis: result.analysis });
+    return result;
+  };
 
   try {
     // SSRF guard (defensive — the map URL was validated at learn time, but
     // re-check in case of a stale/hand-crafted map or DNS change).
     const safe = await assertPublicUrl(appKnowledge.url);
     if (!safe.ok) throw new Error(`Blocked target URL: ${safe.error}`);
+    {
+      const down = await checkSiteUp(context, appKnowledge.url).catch(() => null);
+      if (down) return reportSiteDown(down.reason);
+    }
     // Login
     emitStep(testId, { type: 'info', message: 'Logging in...' });
     try {
@@ -8451,6 +8473,10 @@ What is your first action?`,
     // ── CONVERSATION LOOP ──────────────────────────────────────
     const conversation = [{ role: 'user', content: systemContent }];
     let stepNum = 0;
+    if (credentials?.email || credentials?.sessionState) loginState = await context.storageState({ indexedDB: true }).catch(() => null);
+    let siteDownReason = '';
+    const upChecks = { count: 0, httpSeen: 0 };
+    let lastPageText = await visiblePageText(page);
 
     // Start the "still active" heartbeat. Fires every 5s, but only EMITS once a
     // step has been running >7s (so fast steps stay quiet and the log isn't
@@ -10186,6 +10212,39 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
         } catch { /* screenshot read failed — skip this check for this step, don't fail the action over it */ }
       }
 
+      // What the page itself says now that it did not say before: the goal check
+      // reads it, so proof further down the page (or gone by the end) still counts.
+      let shows = '';
+      if (action.action !== 'done') {
+        const nowText = await visiblePageText(page);
+        shows = newLines(lastPageText, nowText, 600);
+        lastPageText = nowText;
+        if (credentials?.password) shows = shows.split(credentials.password).join('••••••••');
+        // The cart adds up, or it does not. Plain arithmetic, looked at twice.
+        if (!result.bugs.some((b) => b.cause === 'total_mismatch') && wrongTotal(nowText)) {
+          await page.waitForTimeout(2500);
+          const wrong = wrongTotal(await visiblePageText(page));
+          if (wrong) {
+            const finding = classifyFailure({
+              cause: 'total_mismatch', category: Category.APP_BUG, confidence: Confidence.HIGH, proven: true, step: stepNum,
+              description: wrong.description, expected: `a total of ${wrong.expected.toFixed(2)}`, actual: `a total of ${wrong.total}`,
+              severity: 'high', screenshot, url: page.url(),
+            });
+            result.findings.push(finding);
+            result.bugs.push(finding);
+            outcome += ' [TestPilot added up this page and the total is wrong. That is already in the report: go on with the scenario.]';
+          }
+        }
+        // An error page, or the app's own server failing: is the whole app down?
+        const gateway = diag.httpErrors.filter((x) => x.firstParty && x.status >= 502).length;
+        if (upChecks.count < 2 && (looksDown({ text: nowText }) || gateway > upChecks.httpSeen)) {
+          upChecks.count++;
+          upChecks.httpSeen = gateway;
+          const down = await checkSiteUp(context, appKnowledge.url).catch(() => null);
+          if (down) siteDownReason = down.reason;
+        }
+      }
+
       // Record step. #3b: never persist the app login PASSWORD in the stored
       // step value (re-login edge case where the agent fills it as an action).
       const recordedValue = (credentials?.password && action.value === credentials.password) ? '••••••••' : (action.value || '');
@@ -10210,6 +10269,7 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
         // invisible.
         ...(sanityCheck ? { sanityCheck } : {}),
         ...(stepCheck ? { stepCheck } : {}),
+        ...(shows ? { shows } : {}),
         // End-to-End Flow Test milestone tag — set regardless of paymentMode so
         // the report can point at "this is the checkout/booking step" even when
         // the run didn't stop there (test-card mode, or a plain scenario test
@@ -10703,8 +10763,9 @@ Then the JSON action object on the next line.`;
       }
 
       // If done, break
-      if (action.action === 'done') break;
+      if (action.action === 'done' || siteDownReason) break;
     }
+    if (siteDownReason) return reportSiteDown(siteDownReason);
 
     // Summary — only CONFIRMED app defects drive headline counts and status.
     // Possible/tool/environment/uncertain findings are surfaced separately so
@@ -10875,7 +10936,7 @@ CRITICAL CLASSIFICATION RULES (apply in order):
 1. TESTPILOT'S OWN GUARDRAILS → Outcomes containing "DUPLICATE FILL BLOCKED", "FIELD-FILL CAP REACHED", "🔁", "[HINT:", "[STRONG HINT:", "Reflection complete", "scroll cap", "stuck scrolling", or similar are TestPilot's INTERNAL safety mechanisms firing to prevent the agent from looping. They are TOOL BEHAVIOR, NOT app behavior. NEVER list them as "Root-cause bugs". If they're worth mentioning at all, they go under "Tool friction" (a new section). If the agent eventually worked around them and the test completed, omit them entirely — the system did its job.
 2. "Could not find / couldn't see / not visible" → TESTING TOOL LIMITATION, never an app bug.
 3. CASCADE FAILURES → Look at the failed-step sequence. If step B failed because step A failed (e.g. A=save materials broken → B=shopping-list-from-those-materials empty), B is NOT a separate bug. Pick the EARLIEST failed step as the root cause; all later failed steps that depend on it are "skipped — depends on root cause". The agent's reported bug count is often inflated by cascades — recount.
-4. INCOMPLETE AGENT INPUT → Before classifying any "wrong output" finding as an app bug (computed value is zero/empty/incorrect, record looks blank, action didn't take effect, missing downstream artifact), cross-check the agent's fill actions for the steps that produced that output. If the form/flow had multiple inputs but the agent only filled some of them — leaving numeric fields at default zero, leaving required text fields empty, leaving date or selection fields at placeholder values — the resulting record reflects the partial data the agent supplied, not an app defect. Generic check: does the bug claim depend on a value that requires the agent to have filled multiple coordinated fields? If yes, verify ALL those fields were filled with non-default values. Bias toward "agent input was incomplete" over "app is broken" — a production app used by real users would not ship with visible arithmetic errors or basic save bugs.
+4. INCOMPLETE AGENT INPUT → Before classifying any "wrong output" finding as an app bug (computed value is zero/empty/incorrect, record looks blank, action didn't take effect, missing downstream artifact), cross-check the agent's fill actions for the steps that produced that output. If the form/flow had multiple inputs but the agent only filled some of them — leaving numeric fields at default zero, leaving required text fields empty, leaving date or selection fields at placeholder values — the resulting record reflects the partial data the agent supplied, not an app defect. Generic check: does the bug claim depend on a value that requires the agent to have filled multiple coordinated fields? If yes, verify ALL those fields were filled with non-default values. When all of them were filled and the app still shows a wrong number, that IS an app bug: check the sums (subtotal, shipping, tax, total) yourself.
 5. MISSING-BUTTON CLAIMS → If the agent reports "button X not found" or "no [action] button on this page" as a bug, look at the agent's earlier turns where the page was loaded — did the pageContext "Buttons:" list contain a SYNONYM of the action the agent was looking for? close/finish/finalize/complete/end are equivalents; send/issue/publish/submit are equivalents; delete/remove/discard are equivalents. If a synonym button was visible and the agent simply didn't try it, the missing-button claim is the agent's vocabulary mismatch, not an app defect.
 6. EMPTY-DOWNSTREAM CLAIMS → If the agent reports an aggregated/derived view is empty (dashboard shows zero, report has no rows, list view is empty, search returns nothing), check the upstream steps. Did the agent's earlier save/create actions actually persist data with the right shape (non-zero quantities, real values, correct entity association)? Empty downstream + incomplete or zero-valued upstream = correct app behavior, not a bug.
 7. ONLY count as a REAL APP BUG: cases where the agent did everything right (filled ALL required fields with non-default values, clicked the correct state-change buttons including synonyms, waited for save, verified upstream is populated) AND the app produced an incorrect result AND the failure is not a downstream consequence of an earlier failure.
@@ -10935,7 +10996,7 @@ Output structure (exact sections, max 220 words total):
       const analysisSaysFail = /^fail/i.test(resultLine);
 
       let reconciled = false;
-      if (result.bugs.length > 0 && analysisSaysPass && rootCauseNone) {
+      if (result.bugs.length > 0 && !result.bugs.some((b) => b.proven) && analysisSaysPass && rootCauseNone) {
         // Downgrade: the analysis cleared every structured bug as a false positive.
         result.bugs = [];
         bugs = 0;
@@ -10970,6 +11031,66 @@ Output structure (exact sections, max 220 words total):
     } catch (e) {
       result.analysis = `Analysis unavailable: ${e.message}`;
       syncDoneLine();
+    }
+
+    // ── SECOND TESTER (lib/recheck.js) ───────────────────────────────────
+    // A problem is reported, and a run ends without a clear answer, only after
+    // an independent tester did the customer's request again from a fresh page,
+    // up to 5 times. Skipped for a clean pass, for a sum that is simply wrong,
+    // and for a test that needs a login nobody gave.
+    if (process.env.TESTPILOT_RECHECK !== 'off') {
+      const spent0 = runUsage.getStore()?.weighted || 0;
+      const payStop = credentials?.paymentMode === 'stop-before-pay';
+      const wantsDeletion = /\b(delete|delet|remove|discard|borrar|elimina|suprim|l[oö]schen|excluir)\b/i.test(String(scenario || '').split('(Repeatable run:')[0]);
+      const PAY_STOP = 'This is the payment step. Stop here: reaching it is what the customer wants. Finish now with what the page shows.';
+      const settled = await settleRun({
+        result,
+        say: (message) => { lastStepAt = Date.now(); emitStep(testId, { type: 'info', message }); },
+        investigate: (claim, onTry) => investigate({
+          browser, storageState: loginState, startUrl: appKnowledge.url, scenario, claim, onTry, stopBeforePay: payStop,
+          overBudget: () => freeSpendEurEstimate((runUsage.getStore()?.weighted || 0) - spent0) >= RECHECK_BUDGET_EUR,
+          siteDown: () => checkSiteUp(context, appKnowledge.url).catch(() => null),
+          // The same limits the first tester works under.
+          refuse: async (name, p) => {
+            const n = String(name || '');
+            if (SWEEP_LOGOUT_RE.test(n)) return 'That would sign you out. Leave it alone.';
+            if (!wantsDeletion && (SWEEP_DESTRUCTIVE_RE.test(n) || SWEEP_DESTRUCTIVE_GLYPH_RE.test(n))) return 'That could destroy real data. Leave it alone.';
+            if (/\b(sign ?up|create (an )?account|registrarse|crear cuenta)\b/i.test(n) || /^register$/i.test(n.trim())) return 'Do not create accounts.';
+            const onPayUrl = (() => { try { return CHECKOUT_URL_HINT_RE.test(new URL(p.url()).pathname); } catch { return false; } })();
+            if (payStop && onPayUrl && !SAFE_NONCOMMIT_CLICK_RE.test(n)) return PAY_STOP;
+            const plainlyPay = /\b(pay now|place order|complete (purchase|order)|submit payment|confirm (order|payment|booking|reservation)|pagar|confirmar (pedido|pago|compra|reserva)|acquista|paga ora)\b/i.test(n);
+            // The wider word list ("book", "purchase") is for buttons, not for a product called "Cook Book".
+            if (plainlyPay || (payStop && n.trim().split(/\s+/).length <= 4 && PAYMENT_COMMIT_RE.test(n))) {
+              // "Book now" on a listing opens the flow; next to a form or a total it is the commit.
+              if (!onPayUrl && /^\s*(book( now)?|reserve( now)?|(book|reserve) (this|a) room)\s*$/i.test(n)) {
+                const listing = await p.evaluate((src) => {
+                  const seen = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+                  const form = [...document.querySelectorAll('input[type="email"], input[type="tel"], input[autocomplete^="cc-"], input[name*="card" i], input[name*="first" i], input[name*="last" i], input[name*="phone" i], input[name*="email" i], iframe[src*="stripe"], iframe[src*="paypal"]')].some(seen);
+                  return !form && !new RegExp(src, 'i').test((document.body?.innerText || '').slice(0, 8000));
+                }, ORDER_OVERVIEW_TEXT_RE.source).catch(() => false);
+                if (listing) return '';
+              }
+              return PAY_STOP;
+            }
+            return '';
+          },
+          ask: async (system, content) => {
+            const r = await withRetry(() => getClient(apiKey).messages.create({
+              model: 'claude-sonnet-5', thinking: { type: 'disabled' }, max_tokens: 400, system, messages: [{ role: 'user', content }],
+            }), { label: 'recheck' });
+            lastStepAt = Date.now();
+            return (r.content || []).find((b) => b.type === 'text')?.text || '';
+          },
+          shot: async (buf) => {
+            if (!buf) return null;
+            const f = `${testId}-recheck-${Date.now()}.jpg`;
+            await fs.writeFile(path.join(SCREENSHOT_DIR, f), buf);
+            return `/screenshots/${f}`;
+          },
+        }),
+      });
+      if (settled.down) return reportSiteDown(settled.down);
+      if (settled.changed) { bugs = result.bugs.length; syncDoneLine(); result.completedAt = new Date().toISOString(); }
     }
 
     emitStep(testId, { type: 'summary', message: `Complete: ${passed} passed, ${retries} retries, ${bugs} confirmed bug${bugs === 1 ? '' : 's'}${fsum.possible ? `, ${fsum.possible} possible (unconfirmed)` : ''}${fsum.toolLimitations ? `, ${fsum.toolLimitations} tool limitation${fsum.toolLimitations === 1 ? '' : 's'}` : ''}`, summary: result.summary, analysis: result.analysis });

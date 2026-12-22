@@ -1226,6 +1226,20 @@ async function report(testId) {
   // The goal check found that part of the request did not happen (or happened
   // differently): not a pass, and not a proven bug in the app either.
   const gc = r.goalCheck || {};
+  // The app itself did not answer: nothing was tested, and it is not one feature's fault.
+  if (r.summary && r.summary.siteDown) {
+    say(`<p><b>Your app is down right now.</b></p><p>I could not test anything: ${esc(r.summary.siteDown)}.</p><p>Get it back online first (your hosting shows why it stopped), then run this again. This test does not count.</p>`, 'err');
+    return menu('<p>What next?</p>', [
+      { label: 'Run it again', act: () => run(st.lastScenario, st.lastKind) },
+      { label: 'Another app', act: welcomeBack },
+    ]);
+  }
+  // Tried again up to 5 times and still no clear answer: say exactly that. No fix to paste.
+  if (!bugs.length && r.summary && r.summary.unsure) {
+    const u = r.summary.unsure;
+    say(`<p><b>Unsure. Please test this manually.</b></p>${u.tries ? `<p>I tried this ${esc(u.tries)} time${u.tries === 1 ? '' : 's'}, each time from a fresh page${u.stoppedByCost ? ', and stopped there to keep the cost down' : ''}. I still cannot say if it works.</p>` : '<p>I saw something that may be wrong, but I could not check it a second time.</p>'}${u.what ? `<p>What I saw: ${esc(u.what)}</p>` : ''}${(u.did || []).length ? `<p>What I did on the last try:</p><ol>${u.did.map((d) => `<li>${esc(d)}</li>`).join('')}</ol>` : ''}${u.screenshot ? `<p><img src="${esc(u.screenshot)}" alt="The last screen I saw" style="max-width:100%;border-radius:8px"></p>` : ''}<p>Do the same steps yourself. If it goes wrong for you too, it is a problem in your app.</p>`, 'err');
+    return paid() ? whatNext(r, false) : upsell(false);
+  }
   if (!bugs.length && r.summary && r.summary.goalNotMet && !r.summary.stuckAt) {
     say(`<p><b>I could not confirm this test did what you asked.</b></p><p>What did not happen: ${esc(r.summary.goalNotMet)}</p>${gc.proof ? `<p class="muted">What the screens did show: ${esc(gc.proof)}</p>` : ''}<p>Try that part yourself. If it goes wrong for you too, that is a problem in your app; if it works for you, tell me and I will look at what I did wrong.</p>`, 'err');
     return paid() ? whatNext(r, false) : upsell(false);
@@ -1490,7 +1504,7 @@ function stopReasons(r) {
     // blockedReason is an object { description, ... }; nextStep.text says what to do.
     const br = x.blockedReason && typeof x.blockedReason === 'object' ? x.blockedReason.description : x.blockedReason;
     // The reason is cut at a sentence end (never mid-word); what to do is always kept whole.
-    const why = cutSentence(String(br || x.error || (x.summary && x.summary.goalNotMet ? 'What did not happen: ' + x.summary.goalNotMet : '') || (failed && failed.outcome) || (x.summary && x.summary.stuckAt ? 'I got as far as ' + x.summary.stuckAt + ' and the page stopped changing.' : '')), 400);
+    const why = cutSentence(String((x.summary && x.summary.siteDown ? 'Your app was down: ' + x.summary.siteDown + '.' : '') || (x.summary && x.summary.unsure ? 'Unsure. Please test this manually. ' + (x.summary.unsure.what || '') : '') || br || x.error || (x.summary && x.summary.goalNotMet ? 'What did not happen: ' + x.summary.goalNotMet : '') || (failed && failed.outcome) || (x.summary && x.summary.stuckAt ? 'I got as far as ' + x.summary.stuckAt + ' and the page stopped changing.' : '')), 400);
     const next = x.nextStep && x.nextStep.text ? cutSentence(String(x.nextStep.text), 400) : '';
     return why && next ? why + ' What to do: ' + next : why || next;
   };
