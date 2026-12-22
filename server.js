@@ -13,6 +13,7 @@ import { pickNativeSelect } from './lib/native-select.js';
 import { stepCheckPrompt, parseStepCheck, wantsStepCheck, goalCheckPrompt, parseGoalCheck, goalShots } from './lib/ai-judge.js';
 import { investigate, newLines, settleRun } from './lib/recheck.js';
 import { checkSiteUp, looksDown } from './lib/site-down.js';
+import { withinReachInPage, pageStateInPage, boxHolds, confirmTyped, wantsEnterInPage, goingInCircles } from './lib/page-truth.js';
 import { wrongTotal } from './lib/cart-math.js';
 import { loadRecipe, saveRecipe, shouldCaptureRun, isReplayableAction, replayStepHeld, stepIdentity, recipeKey, EMAIL_TOKEN, PASSWORD_TOKEN } from './routes/recipes.js';
 import { assertPublicUrl } from './routes/ssrf.js';
@@ -474,6 +475,8 @@ function canonicalEmail(email) {
 }
 const BRAIN_FILE = './platform-maps/_global_brain.json';
 const MAX_AGENT_STEPS = 120;
+// What one test may cost before it stops and reports what it has.
+const RUN_BUDGET_EUR = Number(process.env.TESTPILOT_RUN_BUDGET_EUR || 1.5);
 // What the up-to-5 extra tries (lib/recheck.js) may cost per run, on top of the run itself.
 const RECHECK_BUDGET_EUR = Number(process.env.TESTPILOT_RECHECK_BUDGET_EUR || 1);
 
@@ -4824,7 +4827,9 @@ async function clickButton(page, label, { skipEscape = false, frame = null } = {
       ].join(', ');
       return !!document.querySelector(sel);
     }).catch(() => false);
-    if (!hasOpenModal) {
+    // Escape also closes an open MENU. If the target can be clicked as the page
+    // stands (an entry in a menu that is open), press nothing first.
+    if (!hasOpenModal && !(await page.evaluate(withinReachInPage, label).catch(() => false))) {
       await page.keyboard.press('Escape').catch(() => {});
       await page.waitForTimeout(300);
     }
@@ -4927,6 +4932,12 @@ async function clickButton(page, label, { skipEscape = false, frame = null } = {
             matchesAria = !!aria && fits(aria);
           }
           if (!matchesText && !matchesAria && !matchesValue) continue;
+          // textContent also holds HIDDEN text: with the currency menu shut, the
+          // box around it still "contained" € Euro and its middle was clicked.
+          if (matchesText && !matchesAria) {
+            const visible = normTok(el.innerText);
+            if (!fuzzy ? !visible.replace(/\s+/g, ' ').includes(normTok(lbl).replace(/\s+/g, ' ')) : !lblTokens.every(tok => tokenize(visible).includes(tok))) continue;
+          }
 
           const isInteractive = tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || role === 'button' || el.onclick;
           const hasHref = el.getAttribute('href');
@@ -8499,6 +8510,7 @@ What is your first action?`,
     // with a tighter scenario or raise the cap explicitly.
     const COST_TOKEN_BUDGET = Number(process.env.TESTPILOT_TOKEN_BUDGET || 1_500_000);
     let tokenSpend = 0;
+    const runSpent0 = runUsage.getStore()?.weighted || 0;
 
     // Loop detection. Track the last 10 (action, target) signatures. If
     // the same action repeats 5+ times in that window, the agent is stuck
@@ -8525,6 +8537,8 @@ What is your first action?`,
     const recentFailedClicks = new Map(); // normalized click target → {step,count}. Circuit-breaker: a not-found click (esp. a modal "×") must not spiral into dozens of identical failed retries.
     const reflectionCooldown = { lastTurn: -3 }; // throttle so the Opus rescue fires at most once per 3 turns
     const recentFills = new Map(); // normalized fieldKey:value → stepNum. Blocks redundant fills (same field + same value) at the EXECUTION LAYER. Whitespace evasion is defeated by stripping non-alphanumerics in the key. The earlier field-fill cap and cooldown were ROLLED BACK — they introduced multi-row regressions (Row 2's "Cantidad" normalizes to the same key as Row 1's, so legitimate fills on the second row got blocked as "duplicates"). Layer 1 dedup alone catches the actual fill-spam pattern without over-blocking.
+    const sentFills = new Set();   // fills sent with Enter whose text then stood on the page (a to-do in its list)
+    const rounds = [];             // { sig, state } per step, for goingInCircles
     // Rolling window of recent plain-scroll landing Y positions. Confirmed
     // live: an agent hunting for a specific feedback panel oscillated
     // scroll-down-680px / scroll-up-680px roughly ten times in a row (~20
@@ -8598,6 +8612,11 @@ What is your first action?`,
           content: `[SYSTEM BUDGET NOTICE] You have used 80% of the cost budget. ~${Math.max(1, Math.round((COST_TOKEN_BUDGET - tokenSpend) / 25000))} agent turns remain at typical cost. STOP exploring and start wrapping up: complete any in-flight critical step, then call \`done\` with a summary of (a) what was completed end-to-end, (b) any real app bugs you observed, (c) any scenario steps you didn't reach. Do NOT keep trying new actions — wrap up now.`,
         });
         // Don't break — let the agent see the message and act.
+      }
+      if (freeSpendEurEstimate((runUsage.getStore()?.weighted || 0) - runSpent0) >= RUN_BUDGET_EUR) {
+        result.stoppedByCost = true;
+        emitStep(testId, { type: 'info', message: `This test reached its cost limit (€${RUN_BUDGET_EUR.toFixed(2)}) at step ${stepNum}, so I stop here and look at what I have.` });
+        break;
       }
       if (tokenSpend > COST_TOKEN_BUDGET) {
         emitStep(testId, { type: 'info', message: `Token budget reached at step ${stepNum} (${tokenSpend} tokens). Recording results from steps completed so far.` });
@@ -9036,16 +9055,12 @@ What is your first action?`,
                 .filter(t => t.length > 1);
             }).catch(() => []);
             
-            // Fingerprint the page so a click that changes NOTHING can be told
-            // apart from one that did something invisible-ish. Includes every
-            // toggle's checked state, which is the whole point here.
-            const domSignature = () => page.evaluate(() => {
-              const t = (document.body && document.body.innerText) || '';
-              const checks = [...document.querySelectorAll('input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="switch"]')]
-                .map(e => (e.checked === true || e.getAttribute('aria-checked') === 'true') ? '1' : '0').join('');
-              return t.length + '|' + document.querySelectorAll('*').length + '|' + checks + '|' + location.href;
-            }).catch(() => null);
+            // Everything a customer could notice, so a click that changes
+            // NOTHING can be told apart from one that did something small.
+            const domSignature = () => page.evaluate(pageStateInPage).catch(() => null);
             const sigBefore = await domSignature();
+            const lastCallBefore = diag.apiCalls[diag.apiCalls.length - 1];   // the list is capped, so its length proves nothing
+            const tabsBefore = context.pages().length;
 
             const clickResult = await clickButton(page, action.target);
             if (clickResult.success) {
@@ -9069,6 +9084,8 @@ What is your first action?`,
                     outcome = `Clicked "${action.target}" but the page did not change — that text is a label, not the control. Toggled the ${tg.kind} belonging to that row instead → now ${tg.now ? 'CHECKED' : 'UNCHECKED'}`;
                   } else if (!tg.ok) {
                     outcome += ` — but NOTHING on the page changed. Do not repeat this exact click.${describeToggles(tg.toggles)}`;
+                    // Not a pass, unless it did something out of sight (a request, a new tab).
+                    if (diag.apiCalls[diag.apiCalls.length - 1] === lastCallBefore && context.pages().length <= tabsBefore) status = 'retry';
                   }
                 }
               }
@@ -9235,7 +9252,11 @@ What is your first action?`,
             // (add-row clicks, URL changes, navigates) clear recentFills so
             // Row 2 of a multi-row form gets a clean slate.
             const lastFillStep = recentFills.get(fillKey);
-            if (lastFillStep !== undefined && (stepNum - lastFillStep) <= 10) {
+            // Only while the value is really still there: a page that emptied its
+            // box used to be refused the refill it needed. A value already sent
+            // with Enter (a to-do that now stands in the list) stays blocked.
+            if (lastFillStep !== undefined && (stepNum - lastFillStep) <= 10
+              && (sentFills.has(fillKey) || (await boxHolds(page, fieldTarget, fieldValue)) === true)) {
               outcome = `DUPLICATE FILL BLOCKED — you already filled "${fieldTarget}" with "${fieldValue}" at step ${lastFillStep} (${stepNum - lastFillStep} steps ago) and that fill succeeded. The field already has that value. Refilling it does NOT make the page update; the form is silent after a fill by design.
 
 Look at this turn's screenshot and the Buttons / Fields lists. Pick something else to interact with — another empty Field on this same form, an "Add / Añadir" button to start a new row, a "Save / Guardar" button to commit, or navigate to the next scenario step. Your next action MUST NOT be another fill of "${fieldTarget}".`;
@@ -9313,6 +9334,8 @@ Look at this turn's screenshot and the Buttons / Fields lists. Pick something el
 
             if (filled) {
               outcome = `Filled "${fieldTarget}" with "${fieldValue}"`;
+              const notHeld = await confirmTyped(page, fieldValue);
+              if (notHeld) { outcome += notHeld; status = 'retry'; break; }
               recentFills.set(fillKey, stepNum);
 
               // COMMIT-ON-ENTER inputs (to-do / tag / chat / lone "add item"
@@ -9325,27 +9348,7 @@ Look at this turn's screenshot and the Buttons / Fields lists. Pick something el
               // a live-filter search box (would over-navigate). We inspect the
               // focused element — .fill() focuses the input it wrote to.
               try {
-                const dec = await page.evaluate(() => {
-                  const el = document.activeElement;
-                  if (!el) return { commit: false };
-                  const tag = el.tagName;
-                  if (tag !== 'INPUT' && tag !== 'TEXTAREA') return { commit: false };
-                  if (tag === 'INPUT') {
-                    const t = (el.getAttribute('type') || 'text').toLowerCase();
-                    // Only plain text-ish inputs; never number/email/password/date/etc.
-                    if (!['text', 'search', 'url', 'tel', ''].includes(t)) return { commit: false };
-                  }
-                  const meta = ((el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('name') || '') + ' ' + (el.id || '')).toLowerCase();
-                  const isSearch = /buscar|search|chercher|suchen|zoeken|cerca|pesquisar|szukaj|filtr/.test(meta);
-                  if (isSearch) return { commit: false };            // live-filter — leave Enter alone
-                  const addPat = /what needs to be done|add (a |an )?(to-?do|task|item|tag|label|note|comment|skill|row)|new (item|task|to-?do|tag|entry|row)|press enter|type.*enter|añadir|agregar|nueva? tarea|nuevo elemento|neue aufgabe|ajouter/;
-                  const form = el.closest('form');
-                  const scope = form || el.parentElement?.parentElement || el.parentElement || document.body;
-                  const textInputs = scope.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]), textarea');
-                  const submitBtns = scope.querySelectorAll('button[type=submit], input[type=submit]');
-                  const lone = textInputs.length === 1 && submitBtns.length === 0;   // standalone add-item box
-                  return { commit: addPat.test(meta) || lone };
-                });
+                const dec = { commit: await page.evaluate(wantsEnterInPage) };   // lib/page-truth.js
                 const flag = (action.submit === true || action.enter === true) ? true
                            : (action.submit === false || action.enter === false) ? false
                            : null;
@@ -9356,7 +9359,13 @@ Look at this turn's screenshot and the Buttons / Fields lists. Pick something el
                   await page.waitForTimeout(600);
                   const after = await page.evaluate(() => (document.activeElement && 'value' in document.activeElement) ? document.activeElement.value : null);
                   // An add-item input clearing itself after Enter is a strong "committed" signal.
-                  outcome += (before && (after === '' || after === null)) ? ' (pressed Enter — input cleared, item committed)' : ' (pressed Enter to commit)';
+                  // But only if the text now stands on the page; otherwise the page
+                  // just emptied the box, and the value has to be typed again.
+                  if (before && (after === '' || after === null)) {
+                    const landed = (await visiblePageText(page)).toLowerCase().includes(String(before).trim().toLowerCase());
+                    if (landed) { sentFills.add(fillKey); outcome += ' (pressed Enter — input cleared, item committed)'; }
+                    else { recentFills.delete(fillKey); outcome += ' (pressed Enter — the box is empty now and the text is not on the page; if it is still needed, fill it again and use the button)'; }
+                  } else outcome += ' (pressed Enter to commit)';
                 }
               } catch {}
               // Wait for search results if it's a search field
@@ -9642,6 +9651,7 @@ Look at this turn's screenshot and the Buttons / Fields lists. Pick something el
             // placeholder-derived field name every time) recreate the same
             // record repeatedly with zero pushback.
             let anyFreshFill = false;
+            const commitWanted = action.then_click || action.commit || action.click || '';
             for (const f of fills) {
               const fName = f.field || f.name || '';
               const fValue = f.value !== undefined ? String(f.value) : '';
@@ -9649,7 +9659,12 @@ Look at this turn's screenshot and the Buttons / Fields lists. Pick something el
               const normalizedField = fName.toLowerCase().replace(/[^a-z0-9]/g, '');
               const fillKey = `${normalizedField}:${fValue}`;
               const lastFillStep = recentFills.get(fillKey);
-              if (lastFillStep !== undefined && (stepNum - lastFillStep) <= 10) {
+              // Same rule as a single fill: skipped only while the box still holds
+              // it. A reopened "add a list/card" box is empty by design and must
+              // not send the same record twice.
+              const reopened = commitWanted && /\blist|lista|tablero|\bboard|tarjeta|\bcard|carril|swimlane|espacio de trabajo|workspace/i.test(`${commitWanted} ${fName}`);
+              if (lastFillStep !== undefined && (stepNum - lastFillStep) <= 10
+                && (reopened || (await boxHolds(page, fName, fValue)) === true)) {
                 results.push(`⏭ ${fName}="${fValue}" (DUPLICATE — already filled at step ${lastFillStep}, skipped)`);
                 continue;
               }
@@ -10453,6 +10468,25 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
           // screenshot ... headless browser".
           result.frozenAt = String(action.target || action.field || '').slice(0, 120) || null;
           forceBlockedDoneReason = `BLOCKED — "${action.target || action.field || '(the last control acted on)'}" produced a byte-for-byte identical screenshot across ${frozenScreenRepeats} consecutive actions. This control is not responding in this environment (headless browser); this may be an app-side or environment-side issue, not a scenario-following failure. Stopping here rather than continuing to retry.`;
+        }
+      }
+
+      // GOING IN CIRCLES: the same few actions, three rounds in a row, leading to
+      // pages it had already seen. The hints above only advise; one benchmark run
+      // went round for 57 steps and €7.43. Stop here: the second tester
+      // (lib/recheck.js) then tries it from a fresh page.
+      if (!['done', 'scroll'].includes(action.action)) {
+        const state = await page.evaluate(pageStateInPage).catch(() => '');
+        rounds.push({
+          sig: [action.action, action.target || action.field || action.url || action.trigger || action.check || JSON.stringify(action.fields || ''), action.value || ''].join(':').toLowerCase().slice(0, 300),
+          state: createHash('sha256').update(String(state)).digest('hex').slice(0, 16),
+        });
+        if (rounds.length > 40) rounds.shift();
+        const circle = action.action === 'verify' && status === 'pass' ? null : goingInCircles(rounds);
+        if (circle && !forceBlockedDoneReason) {
+          result.circling = circle;
+          result.frozenAt = result.frozenAt || String(action.target || action.field || '').slice(0, 120) || null;
+          forceBlockedDoneReason = `BLOCKED — the same ${circle.length === 1 ? 'action' : `${circle.length} actions`} were done 3 times in a row without getting any further. Stopping here instead of repeating them.`;
         }
       }
 
