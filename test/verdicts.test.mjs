@@ -5,7 +5,7 @@ import http from 'node:http';
 import { chromium } from 'playwright';
 import { wrongTotal, parseMoney } from '../lib/cart-math.js';
 import { looksDown, checkSiteUp } from '../lib/site-down.js';
-import { decide, settleTry, quoteIsReal, listControls, act, oneTry, investigate, settleRun, STYLES } from '../lib/recheck.js';
+import { decide, settleTry, quoteIsReal, listControls, act, oneTry, investigate, settleRun, STYLES, newOrder } from '../lib/recheck.js';
 
 // ── totals ───────────────────────────────────────────────────
 test('money in both notations', () => {
@@ -216,5 +216,30 @@ test('guards hold: a refused control is not clicked, and other sites stay closed
   assert.equal(r.refused, true);
   assert.equal(await page.textContent('#o'), '');
   assert.equal((await act(page, { do: 'goto', text: 'https://example.com' }, controls, {}, { startUrl: base })).ok, false);
+  await c.close();
+});
+
+test('a try that keeps asking for a forbidden button ends early', async () => {
+  let asked = 0;
+  const t = await oneTry({ browser, startUrl: base + '/dead', scenario: 'x', claim: '', style: STYLES[0], refuse: async () => 'no', ask: async () => { asked++; return '{"do":"click","n":1}'; } });
+  assert.equal(t.verdict, 'UNSURE');
+  assert.equal(asked, 3);
+});
+
+test('a sorted list is shown in its new order; another page or a small change is not (ATID Store)', () => {
+  const list = (o) => ['Shop', 'Men', ...o.flatMap((n) => [n, n.length + '.00'])].join('\n');
+  assert.match(newOrder(list(['Shoes', 'Hat', 'Trousers']), list(['Hat', 'Shoes', 'Trousers'])), /^Hat \| 3\.00 \| Shoes/);
+  assert.equal(newOrder(list(['Shoes', 'Hat', 'Trousers']), list(['Shoes', 'Hat', 'Trousers'])), '');
+  assert.equal(newOrder(list(['Shoes', 'Hat', 'Trousers']), 'Cart\nEmpty\nMen\nShop\nBuy\nPay\nBack'), '');
+  assert.equal(newOrder('', list(['Shoes', 'Hat', 'Trousers'])), '');
+});
+
+test('the tester is told when it is at the end of the page', async () => {
+  const c = await browser.newContext(); const page = await c.newPage();
+  await page.setContent('<div style="height:1200px">x</div>');
+  const down = () => act(page, { do: 'scroll', text: 'down' }, [], {}, { startUrl: base });
+  assert.match((await down()).said, /to the bottom/);
+  assert.match((await down()).said, /already at the bottom/);
+  assert.equal((await act(page, { do: 'scroll', text: 'up' }, [], {}, { startUrl: base })).said, 'Scrolled.');
   await c.close();
 });

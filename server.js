@@ -16,6 +16,8 @@ import { checkSiteUp, looksDown } from './lib/site-down.js';
 import { appFolder, inFolder, makeRoamer, sendsFormInPage, refuseCookies, CONSENT_LABEL } from './lib/crawl-rules.js';
 import { withinReachInPage, pageStateInPage, boxHolds, confirmTyped, wantsEnterInPage, goingInCircles, followNewTab } from './lib/page-truth.js';
 import { wrongTotal } from './lib/cart-math.js';
+import { isBookingEntry } from './lib/booking-entry.js';
+import { lookInPage, chosenInPage, watchEscape } from './lib/sweep-look.js';
 import { loadRecipe, saveRecipe, shouldCaptureRun, isReplayableAction, replayStepHeld, stepIdentity, recipeKey, EMAIL_TOKEN, PASSWORD_TOKEN } from './routes/recipes.js';
 import { assertPublicUrl } from './routes/ssrf.js';
 import { alertOnboardingIssue, watchOnboarding, onOnboardingFailure, isInternal as isInternalEmail } from './lib/onboarding-alert.js';
@@ -8785,17 +8787,8 @@ What is your first action?`,
         // Anything else (a form, a total, a payment URL, or an error reading
         // the page) stops, as before. Payment words (pay now, place order,
         // complete purchase…) always stop immediately.
-        const bookingEntryWord = /^\s*(book( now)?|reserve( now)?|book (this|a) room|reserve (this|a) room)\s*$/i.test(targetText);
-        let entryClick = false;
-        if (textSaysCommit && bookingEntryWord && !onPaymentUrl) {
-          const looksLikeListing = await page.evaluate((totalSrc) => {
-            const visible = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
-            const detailInputs = Array.from(document.querySelectorAll('input[type="email"], input[type="tel"], input[type="password"], input[autocomplete^="cc-"], input[name*="card" i], input[name*="first" i], input[name*="last" i], input[name*="phone" i], input[name*="email" i], iframe[src*="stripe"], iframe[src*="paypal"]')).some(visible);
-            const text = (document.body?.innerText || '').slice(0, 8000);
-            return !detailInputs && !new RegExp(totalSrc, 'i').test(text);
-          }, ORDER_OVERVIEW_TEXT_RE.source).catch(() => false);
-          entryClick = looksLikeListing === true;
-        }
+        // The rule itself is in lib/booking-entry.js, shared with the second tester.
+        const entryClick = textSaysCommit && !onPaymentUrl && await isBookingEntry(page, targetText, ORDER_OVERVIEW_TEXT_RE.source);
         if (entryClick) action._bookingEntry = true;
         if (!entryClick && (textSaysCommit || (onPaymentUrl && !looksSafe))) {
           result.reachedPaymentStep = true;
@@ -11100,14 +11093,7 @@ Output structure (exact sections, max 220 words total):
             // The wider word list ("book", "purchase") is for buttons, not for a product called "Cook Book".
             if (plainlyPay || (payStop && n.trim().split(/\s+/).length <= 4 && PAYMENT_COMMIT_RE.test(n))) {
               // "Book now" on a listing opens the flow; next to a form or a total it is the commit.
-              if (!onPayUrl && /^\s*(book( now)?|reserve( now)?|(book|reserve) (this|a) room)\s*$/i.test(n)) {
-                const listing = await p.evaluate((src) => {
-                  const seen = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
-                  const form = [...document.querySelectorAll('input[type="email"], input[type="tel"], input[autocomplete^="cc-"], input[name*="card" i], input[name*="first" i], input[name*="last" i], input[name*="phone" i], input[name*="email" i], iframe[src*="stripe"], iframe[src*="paypal"]')].some(seen);
-                  return !form && !new RegExp(src, 'i').test((document.body?.innerText || '').slice(0, 8000));
-                }, ORDER_OVERVIEW_TEXT_RE.source).catch(() => false);
-                if (listing) return '';
-              }
+              if (!onPayUrl && await isBookingEntry(p, n, ORDER_OVERVIEW_TEXT_RE.source)) return '';
               return PAY_STOP;
             }
             return '';
@@ -12125,6 +12111,8 @@ const SWEEP_INVENTORY = `(() => {
     try {
       const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
       const r = e.getBoundingClientRect();
+      // Parked beside the page (a closed side panel): a visitor cannot click it.
+      if (r.right + scrollX <= 0 || r.bottom + scrollY <= 0 || r.left + scrollX >= Math.max(innerWidth, document.documentElement.scrollWidth)) return false;
       return (e.offsetParent !== null || r.width > 0 || r.height > 0) && r.width < 2000 && r.height < 1200;
     } catch (x) { return false; }
   };
@@ -12381,9 +12369,10 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
   // (2026-12-17 expandtesting: "socket.io 400" and "WebSocket is already in
   // CLOSING state" reported as 3 broken links).
   const SOCKET_NOISE = /(WebSocket is already in CLOSING or CLOSED|WebSocket connection to .* failed|\/socket\.io\/|\/sockjs\/|[?&]transport=(polling|websocket))/i;
+  const ownEscape = watchEscape(page);
   page.on('console', (m) => {
     try {
-      if (m.type() !== 'error' || diag.console.length >= 300) return;
+      if (m.type() !== 'error' || diag.console.length >= 300 || ownEscape()) return;
       let src = '';
       try { const loc = m.location(); src = (loc && loc.url) || ''; } catch {}
       if (src && !firstParty(src)) return;
@@ -12391,7 +12380,7 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
       diag.console.push(String(m.text()).slice(0, 250));
     } catch {}
   });
-  page.on('pageerror', (e) => { if (diag.console.length < 300) diag.console.push('pageerror: ' + String(e && e.message).slice(0, 250)); });
+  page.on('pageerror', (e) => { if (diag.console.length < 300 && !ownEscape()) diag.console.push('pageerror: ' + String(e && e.message).slice(0, 250)); });
   page.on('requestfailed', (r) => {
     try {
       // net::ERR_ABORTED means the BROWSER cancelled this request — almost
@@ -12747,9 +12736,10 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
           // Shop 2026-12-23: a working "Add to Basket" reported dead). So the
           // words are compared too, but only on a page that stands still by
           // itself: a ticking clock must not make a dead button "work".
-          const still = await domSig(true);
+          const look = () => page.evaluate(lookInPage).catch(() => null);
+          const still = await look();
           await page.waitForTimeout(1300);
-          const standsStill = !!still && still === await domSig(true);
+          const standsStill = !!still && still === await look();
           const eB2 = errSnapshot();
           if (item.kind === 'select') await sweepDriveSelect(page, item);
           else if (item.selector) await page.locator(item.selector).first().click({ timeout: 3000 }).catch(() => {});
@@ -12760,7 +12750,10 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
           const errs2 = errSince(eB2);
           if (errs2.console.length || errs2.http.length) { verdict = 'broken'; detail = `console/network error on retry: ${(errs2.http[0] || errs2.console[0] || '').slice(0, 120)}`; }
           else if (after2 && after2 !== before) { verdict = 'works'; detail = 'Responded on the second click'; }
-          else if (standsStill && ![null, still].includes(await domSig(true))) { verdict = 'works'; detail = 'Page updated'; }
+          else if (standsStill && ![null, still].includes(await look())) { verdict = 'works'; detail = 'Page updated'; }
+          // The option that is already chosen rightly changes nothing (2026-12-23:
+          // the preselected "PREMIUM Membership" was reported as a dead button).
+          else if (item.selector && await page.locator(item.selector).first().evaluate(chosenInPage, null, { timeout: 1500 }).catch(() => false)) { verdict = 'works'; detail = 'Already selected'; }
           // Links that hand off to another app on the visitor's device.
           else if (item.href && /^(mailto|tel|sms):/i.test(item.href)) { verdict = 'works'; detail = 'Opens the visitor’s email or phone app, which a browser check cannot see'; }
           // Controls whose effect is not on the page: copying, switching the
