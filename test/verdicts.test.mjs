@@ -132,6 +132,7 @@ const PAGES = {
   '/': '<h1>Shop</h1><a href="/cart">Cart</a>',
   '/form': '<form onsubmit="event.preventDefault();document.getElementById(\'o\').textContent=\'You submitted the form \'+n.value"><label>Name <input id="n"></label><button>Submit</button></form><p id="o"></p>',
   '/dead': '<h1>Save page</h1><button onclick="document.getElementById(\'o\').textContent=\'Could not save\'">Save</button><p id="o"></p>',
+  '/shop': '<style>.b{cursor:pointer}</style><div class="card"><h4>Chocolate Cups</h4><a class="b" onmousedown="" id="add">Add to Basket</a></div><div class="card b"><h4>Bon Bons</h4><a class="b">Add to Basket</a></div><a name="top">Plain anchor</a><p id="o"></p><script>document.getElementById("add").addEventListener("click",()=>{document.getElementById("o").textContent="1 in basket"})</script>',
   '/covered': '<button style="position:absolute;top:20px;left:20px">Pay</button><div style="position:fixed;inset:0;background:#fff8">banner</div>',
 };
 before(async () => {
@@ -180,6 +181,21 @@ test('a real fault is confirmed after two tries', async () => {
   assert.equal(r.outcome, 'BUG');
   assert.equal(r.tries.length, 2);
   assert.notEqual(r.tries[0].style, r.tries[1].style);
+});
+
+test('a button built as a link without an address can be used (Sweet Shop)', async () => {
+  for (const style of [STYLES[0], STYLES[1]]) {
+    const c = await browser.newContext(); const page = await c.newPage();
+    await page.goto(base + '/shop');
+    const controls = await page.evaluate(listControls);
+    const add = controls.filter((x) => x.name === 'Add to Basket');
+    assert.equal(add[0]?.on, 'Chocolate Cups', JSON.stringify(controls));
+    assert.equal(add.length, 2, 'also inside a card that is clickable itself');
+    assert.ok(!controls.some((x) => x.name === 'Plain anchor'), 'a bare anchor is not a button');
+    assert.ok((await act(page, { do: 'click', n: add[0].n }, controls, style, { startUrl: base })).ok);
+    assert.equal(await page.textContent('#o'), '1 in basket');
+    await c.close();
+  }
 });
 
 test('a covered button is reported as covered, never as an app fault', async () => {

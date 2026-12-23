@@ -14,7 +14,7 @@ import { stepCheckPrompt, parseStepCheck, wantsStepCheck, goalCheckPrompt, parse
 import { investigate, newLines, settleRun } from './lib/recheck.js';
 import { checkSiteUp, looksDown } from './lib/site-down.js';
 import { appFolder, inFolder, makeRoamer, sendsFormInPage, refuseCookies, CONSENT_LABEL } from './lib/crawl-rules.js';
-import { withinReachInPage, pageStateInPage, boxHolds, confirmTyped, wantsEnterInPage, goingInCircles } from './lib/page-truth.js';
+import { withinReachInPage, pageStateInPage, boxHolds, confirmTyped, wantsEnterInPage, goingInCircles, followNewTab } from './lib/page-truth.js';
 import { wrongTotal } from './lib/cart-math.js';
 import { loadRecipe, saveRecipe, shouldCaptureRun, isReplayableAction, replayStepHeld, stepIdentity, recipeKey, EMAIL_TOKEN, PASSWORD_TOKEN } from './routes/recipes.js';
 import { assertPublicUrl } from './routes/ssrf.js';
@@ -9069,9 +9069,10 @@ What is your first action?`,
             if (clickResult.success) {
               await page.waitForTimeout(1500);
               await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
-              const navigated = clickResult.navigated || page.url() !== urlBefore;
+              const newTab = page.url() === urlBefore ? await followNewTab(page, tabsBefore) : '';
+              const navigated = clickResult.navigated || !!newTab || page.url() !== urlBefore;
               outcome = navigated
-                ? `Clicked "${action.target}" → navigated to ${page.url()}`
+                ? `Clicked "${action.target}" → ${newTab ? 'it opened in a new tab, now on' : 'navigated to'} ${page.url()}`
                 : `Clicked "${action.target}"`;
 
               // The click resolved but achieved nothing. The classic cause is a
@@ -12742,6 +12743,13 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
         } else if (before && after && before === after) {
           // Retry once before calling anything dead — this is where a naive
           // sweep starts crying wolf.
+          // A cart counter going from 0 to 1 keeps the text just as long (Sweet
+          // Shop 2026-12-23: a working "Add to Basket" reported dead). So the
+          // words are compared too, but only on a page that stands still by
+          // itself: a ticking clock must not make a dead button "work".
+          const still = await domSig(true);
+          await page.waitForTimeout(1300);
+          const standsStill = !!still && still === await domSig(true);
           const eB2 = errSnapshot();
           if (item.kind === 'select') await sweepDriveSelect(page, item);
           else if (item.selector) await page.locator(item.selector).first().click({ timeout: 3000 }).catch(() => {});
@@ -12752,6 +12760,7 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
           const errs2 = errSince(eB2);
           if (errs2.console.length || errs2.http.length) { verdict = 'broken'; detail = `console/network error on retry: ${(errs2.http[0] || errs2.console[0] || '').slice(0, 120)}`; }
           else if (after2 && after2 !== before) { verdict = 'works'; detail = 'Responded on the second click'; }
+          else if (standsStill && ![null, still].includes(await domSig(true))) { verdict = 'works'; detail = 'Page updated'; }
           // Links that hand off to another app on the visitor's device.
           else if (item.href && /^(mailto|tel|sms):/i.test(item.href)) { verdict = 'works'; detail = 'Opens the visitor’s email or phone app, which a browser check cannot see'; }
           // Controls whose effect is not on the page: copying, switching the
