@@ -39,8 +39,29 @@ test('goal screenshots: passed checks plus the last screens, no duplicates, max 
     { step: 5, action: 'click', status: 'pass', screenshot: 'e.png' },
     { step: 6, action: 'done', status: 'pass', screenshot: 'f.png' },
   ];
-  assert.deepEqual(goalShots(steps).map((s) => s.screenshot), ['b.png', 'd.png', 'e.png', 'f.png']);
+  assert.deepEqual(goalShots(steps).map((s) => s.screenshot), ['a.png', 'b.png', 'd.png', 'e.png', 'f.png']);
   assert.ok(!goalShots(steps).some((s) => s.screenshot === 'c.png'));
+});
+
+test('goal screenshots: a click whose result was only visible in the middle is included, at most 8', () => {
+  const steps = Array.from({ length: 30 }, (_, i) => ({ step: i + 1, action: 'click', status: 'pass', screenshot: `${i + 1}.png` }));
+  steps[11].shows = 'Deposit Successful | Balance : 100';
+  steps[12].status = 'retry';
+  steps[12].shows = 'You submitted the form | Maria';
+  const got = goalShots(steps).map((s) => s.step);
+  assert.ok(got.includes(1) && got.includes(12) && got.includes(13) && got.includes(30));
+  assert.ok(got.length <= 8);
+  assert.deepEqual(got, [...got].sort((a, b) => a - b));
+});
+
+test('goal check: a "no" without words from the page is only a doubt', () => {
+  assert.equal(parseGoalCheck('{"met":"no","missing":"balance did not go up"}').met, 'unsure');
+  assert.equal(parseGoalCheck('{"met":"no","missing":"wrong total","evidence":"Total $152.99"}').met, 'no');
+});
+
+test('goal check: the judge reads what the page itself showed after a step', () => {
+  const p = goalCheckPrompt({ scenario: 'x', steps: [{ step: 4, action: 'click', target: 'Submit', status: 'retry', outcome: 'clicked', shows: 'You submitted the form' }] });
+  assert.match(p, /new on the page: You submitted the form/);
 });
 
 test('prompts carry the request, the steps and the stop-before-pay rule', () => {
