@@ -243,3 +243,12 @@ test('the tester is told when it is at the end of the page', async () => {
   assert.equal((await act(page, { do: 'scroll', text: 'up' }, [], {}, { startUrl: base })).said, 'Scrolled.');
   await c.close();
 });
+
+test('the X beside an empty box can be used, an icon without a name elsewhere stays out (Kanban)', async () => {
+  const c = await browser.newContext(); const page = await c.newPage();
+  const x = '<div style="cursor:pointer;width:20px;height:20px"><svg width="15" height="15"></svg></div>';
+  await page.setContent(`<div><div><input placeholder="First" value="Find it"></div>${x}</div><div><div><input placeholder="Second"></div>${x}</div><section><p>Order 12</p>${x}</section>`);
+  const names = (await page.evaluate(listControls)).map((k) => k.name);
+  assert.deepEqual(names.filter((n) => /icon/.test(n)), ['icon beside the empty box Second']);
+  await c.close();
+});

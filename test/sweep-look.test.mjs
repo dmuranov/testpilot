@@ -1,7 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { chromium } from 'playwright';
-import { lookInPage, chosenInPage, watchEscape } from '../lib/sweep-look.js';
+import { lookInPage, chosenInPage, watchEscape, tryFresh } from '../lib/sweep-look.js';
 
 let browser, page;
 before(async () => { browser = await chromium.launch(); page = await browser.newPage(); });
@@ -17,6 +18,7 @@ const changes = async (html, click) => {
 test('a cart counter, a panel sliding in and a colour mode are seen; a dead button is not', async () => {
   assert.equal(await changes('<b id=n>0</b> Basket <button onclick="n.textContent=+n.textContent+1">Add</button>', 'button'), true);
   assert.equal(await changes('<nav id=p style="position:fixed;left:-300px;width:200px"><a href="#">Bigger text</a></nav><button onclick="p.style.left=0">Tools</button>', 'button'), true);
+  assert.equal(await changes('<div id=p style="position:fixed;left:0;top:50px;width:200px"><p>All boards</p></div><button onclick="p.style.left=\'-300px\'">Hide</button>', 'button'), true);
   assert.equal(await changes('<button onclick="document.body.className=\'gray\'">Grayscale</button>', 'button'), true);
   assert.equal(await changes('<button>Nothing</button>', 'button'), false);
 });
@@ -36,4 +38,19 @@ test('an error at our own Escape is ours, a later one is not', async () => {
   await p.click('button'); await p.waitForTimeout(100);
   assert.deepEqual(seen, [true, false]);
   await p.close();
+});
+
+test('dead is only said after a click on a fresh page (Kanban)', async () => {
+  const html = '<button id=hide onclick="s.textContent=\'hidden\'">Hide Sidebar</button><p id=s>side</p><button id=none>Nothing</button><button id=under>Under</button><div style="position:absolute;top:120px"><button id=low>Covered</button><div style="position:absolute;inset:0;background:#fff"></div></div>';
+  const server = http.createServer((q, r) => { r.setHeader('content-type', 'text/html'); r.end(html); }).listen(0);
+  await new Promise((r) => server.once('listening', r));
+  const url = 'http://127.0.0.1:' + server.address().port + '/#board';
+  const p = await browser.newPage(); await p.goto(url);
+  await p.evaluate(() => { document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0;background:#fff">window left open</div>'); });
+  const it = (id, label) => ({ selector: '#' + id, named: true, label });
+  assert.equal(await tryFresh(p, url, it('hide', 'Hide Sidebar')), 'works');
+  assert.equal(await tryFresh(p, url, it('none', 'Nothing')), 'dead');
+  assert.equal(await tryFresh(p, url, it('low', 'Covered')), 'blocked');
+  assert.equal(await tryFresh(p, url, it('none', 'Hide Sidebar')), 'works', 'the name wins over a path that points elsewhere now');
+  await p.close(); server.close();
 });

@@ -14,10 +14,10 @@ import { stepCheckPrompt, parseStepCheck, wantsStepCheck, goalCheckPrompt, parse
 import { investigate, newLines, settleRun } from './lib/recheck.js';
 import { checkSiteUp, looksDown } from './lib/site-down.js';
 import { appFolder, inFolder, makeRoamer, sendsFormInPage, refuseCookies, CONSENT_LABEL } from './lib/crawl-rules.js';
-import { withinReachInPage, pageStateInPage, boxHolds, confirmTyped, wantsEnterInPage, goingInCircles, followNewTab } from './lib/page-truth.js';
+import { withinReachInPage, pageStateInPage, boxHolds, confirmTyped, wantsEnterInPage, goingInCircles, followNewTab, byHint } from './lib/page-truth.js';
 import { wrongTotal } from './lib/cart-math.js';
 import { isBookingEntry } from './lib/booking-entry.js';
-import { lookInPage, chosenInPage, watchEscape } from './lib/sweep-look.js';
+import { lookInPage, chosenInPage, watchEscape, tryFresh } from './lib/sweep-look.js';
 import { loadRecipe, saveRecipe, shouldCaptureRun, isReplayableAction, replayStepHeld, stepIdentity, recipeKey, EMAIL_TOKEN, PASSWORD_TOKEN } from './routes/recipes.js';
 import { assertPublicUrl } from './routes/ssrf.js';
 import { alertOnboardingIssue, watchOnboarding, onOnboardingFailure, isInternal as isInternalEmail } from './lib/onboarding-alert.js';
@@ -4503,7 +4503,7 @@ async function fillField(page, fieldInfo, value) {
     // app saves only the last write. Pick the first EMPTY input among the
     // matches; fall back to .last() if everything is already filled.
     strategies.push(async () => {
-      const all = page.getByPlaceholder(fieldInfo.placeholder);
+      const all = byHint(page, fieldInfo.placeholder);
       const count = await all.count().catch(() => 0);
       if (count <= 1) return all.first();
       for (let i = 0; i < count; i++) {
@@ -5154,7 +5154,7 @@ async function resolveAndFill(page, fieldName, value, { nth } = {}) {
       if (await el.isVisible({ timeout: 1200 }).catch(() => false)) { await el.fill(fValue); return true; }
       return false;
     },
-    async () => fillFirstEmpty(page.getByPlaceholder(fName)),
+    async () => fillFirstEmpty(byHint(page, fName)),
     async () => fillFirstEmpty(page.getByLabel(fName)),
     async () => fillFirstEmpty(page.locator(`[name="${fName}"]`)),
     async () => {
@@ -9316,7 +9316,7 @@ Look at this turn's screenshot and the Buttons / Fields lists. Pick something el
                 if (await el.isVisible({ timeout: 1500 }).catch(() => false)) { await el.fill(fieldValue); return true; }
                 return false;
               },
-              async () => fillFirstEmpty(page.getByPlaceholder(fieldTarget)),
+              async () => fillFirstEmpty(byHint(page, fieldTarget)),
               async () => fillFirstEmpty(page.getByLabel(fieldTarget)),
               async () => fillFirstEmpty(page.locator(`[name="${fieldTarget}"]`)),
               async () => {
@@ -9548,7 +9548,7 @@ Look at this turn's screenshot and the Buttons / Fields lists. Pick something el
               const strategies = [
                 async () => { const el = page.locator(`#${fName}`).first(); if (await el.isVisible({ timeout: 1200 }).catch(() => false)) { await el.fill(fValue); return el; } return null; },
                 async () => {
-                  const all = page.getByPlaceholder(fName);
+                  const all = byHint(page, fName);
                   const count = await all.count().catch(() => 0);
                   if (count === 0) return null;
                   if (count === 1) { if (await all.first().isVisible({ timeout: 1200 }).catch(() => false)) { await all.first().fill(fValue); return all.first(); } return null; }
@@ -12770,7 +12770,12 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
             if (bareUrl(item.href) === bareUrl(page.url())) { verdict = 'works'; detail = 'Links to the page you are already on'; }
             else { verdict = 'unreachable'; detail = `It links to ${item.href}, but my click did not open it — something on the page may be covering it. Worth one click yourself.`; }
           }
-          else { verdict = 'no_effect'; detail = 'Clicked twice, nothing on the page changed. May be correct (e.g. a link to the page you are already on) — worth an eye.'; }
+          else {
+            const fresh = await tryFresh(page, url, item);
+            if (fresh === 'works') { verdict = 'works'; detail = 'Page updated'; }
+            else if (fresh === 'blocked') { verdict = 'unreachable'; detail = 'TestPilot could not click it (it may be covered, disabled or renamed)'; }
+            else { verdict = 'no_effect'; detail = 'Clicked twice, and once more on a freshly opened page: nothing on the page changed. May be correct (e.g. a link to the page you are already on) — worth an eye.'; }
+          }
         } else {
           verdict = 'works';
           detail = (after || '').split('|').pop() !== (before || '').split('|').pop() ? 'Navigated' : 'Page updated';

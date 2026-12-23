@@ -3,7 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { chromium } from 'playwright';
-import { withinReachInPage, pageStateInPage, boxHolds, confirmTyped, wantsEnterInPage, goingInCircles, sameValue, followNewTab } from '../lib/page-truth.js';
+import { withinReachInPage, pageStateInPage, boxHolds, confirmTyped, wantsEnterInPage, goingInCircles, sameValue, followNewTab, byHint } from '../lib/page-truth.js';
 
 let browser, page;
 before(async () => { browser = await chromium.launch(); page = await browser.newPage(); });
@@ -90,4 +90,13 @@ test('a page of the same app in a new tab is followed, another site is not (Hote
   assert.match(await followNewTab(p, 2), /\/room$/);
   assert.equal(await p.innerText('body'), 'Room page');
   await c.close(); server.close();
+});
+
+test('the box is found when the frame around it carries the same hint (Kanban)', async () => {
+  await page.setContent('<div placeholder="e.g. Make coffee"><input placeholder="e.g. Make coffee"></div><textarea placeholder="Notes"></textarea>');
+  const box = byHint(page, 'e.g. Make coffee');
+  assert.equal(await box.count(), 1);
+  await box.fill('Find the number');
+  assert.equal(await page.inputValue('input'), 'Find the number');
+  assert.equal(await byHint(page, 'Notes').count(), 1);
 });
