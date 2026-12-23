@@ -416,8 +416,18 @@ async function learn() {
     // a dropped connection). Do not offer tests on a half-seen app as if it
     // were finished (2026-12-17: it said "I could not see much to suggest").
     endLive();
+    if (lookAgain()) return;
     learnFailed('My look around your app was cut off before it finished. This is on our side, not your app.', null);
-  } catch (e) { learnFailed(netErr(e), null); }
+  } catch (e) { if (lookAgain()) return; learnFailed(netErr(e), null); }
+}
+// The connection dropped: once, on my own, without asking the client to press anything.
+let lookedAgain = false;
+function lookAgain() {
+  if (lookedAgain) return false;
+  lookedAgain = true;
+  say('<p>The connection dropped. I am trying once more.</p>');
+  setTimeout(learn, 5000);
+  return true;
 }
 function learnFailed(msg, next) {
   say(`<p>${esc(msg || 'I could not finish looking around your app.')}</p>${next && next.title ? `<p><b>${esc(next.title)}</b>: ${esc(next.text || '')}</p>` : ''}<p class="muted">If this was on our side, your free test is still waiting.</p>`, 'err');
@@ -471,8 +481,11 @@ async function gotNumber() {
   // Words instead of a number: which item do they mean, or what are they asking?
   const seq = menuSeq, items = st.menu;
   me(raw); box.value = '';
-  const u = await understand('menu', raw, { title: st.menuTitle, options: items.map((it) => ({ label: it.label, desc: it.desc || '' })), canDescribe: items.some((it) => it.act === ownTest) });
+  // Once I know the app, a flow can be typed at any list, not only at the one with "Journey test" on it.
+  const canDescribe = items.some((it) => it.act === ownTest) || !!st.appId;
+  let u = await understand('menu', raw, { title: st.menuTitle, options: items.map((it) => ({ label: it.label, desc: it.desc || '' })), canDescribe });
   if (seq !== menuSeq || !numberHandler) return;   // the chat moved on meanwhile
+  if (u.action === 'unclear' && canDescribe && raw.split(/\s+/).length >= 8 && !/\?\s*$/.test(raw)) u = { action: 'describe' };
   if (u.action === 'choose' && items[u.index - 1]) { say(`<p class="muted">${esc(items[u.index - 1].label)}.</p>`); return items[u.index - 1].act(); }
   if (u.action === 'describe') return confirmOwn(raw);
   if (u.action === 'answer') return say(`<p>${esc(u.reply)}</p><p class="muted">Pick one from the list above: its number, or in your own words.</p>`);
@@ -755,7 +768,7 @@ function confirmOwn(v) {
   const no = ownProblem(v);
   if (no) return say(no, 'err');
   if (v.split(/\s+/).filter(Boolean).length < 6) return draftScenario('journey', v, (s) => run(s), ownTest);
-  menu('<p>I will test exactly what you described. Shall I run it?</p>', [
+  menu(`<p>I will test exactly what you described${st.url ? ` on <b>${esc(hostOf(st.url))}</b>` : ''}. Shall I run it?</p>`, [
     { label: 'Run it', desc: '', act: () => { step('test_chosen', 'own'); run(v); } },
     { label: 'Change it', desc: 'Edit your description first.', act: () => { ownTest(); const box = document.getElementById('sc'); if (box) box.value = v.slice(0, 600); } },
     { label: 'Pick another test', desc: 'Back to the list.', act: showChoices },
@@ -1258,7 +1271,7 @@ async function report(testId) {
     const nSteps = (r.steps || []).length || (r.roles || []).reduce((n, x) => n + ((x.result || {}).steps || []).length, 0);
     say(`${unproven
       ? `<p><b>Mostly worked, but I could not confirm one part.</b> ${esc(nSteps)} steps, no problems found.</p><p>What I could not see on the screen: ${esc(r.summary.goalUnproven)}</p><p>Check that part yourself. If it is wrong for you, that is a problem in your app.</p>`
-      : `<p><b>Everything in this test worked.</b> ✅ ${esc(nSteps)} steps, no problems found.</p>`}${gc.met === 'yes' && gc.proof ? `<p>How I know: ${esc(gc.proof)}</p>` : ''}${r.reachedPaymentStep ? '<p>I went all the way to the payment step and stopped there: nothing was paid or ordered.</p>' : ''}${status === 'completed_with_unverified' && !unproven ? '<p class="muted">One check could not be fully confirmed from the page, so take a quick look yourself if it matters.</p>' : ''}`);
+      : `<p><b>Everything in this test worked.</b> ✅ ${esc(nSteps)} steps, no problems found.</p>`}${gc.met === 'yes' && gc.proof ? `<p>How I know: ${esc(gc.proof)}</p>` : ''}${gc.differs ? `<p><b>I did one thing differently from what you asked:</b> ${esc(gc.differs)}</p>` : ''}${r.reachedPaymentStep ? '<p>I went all the way to the payment step and stopped there: nothing was paid or ordered.</p>' : ''}${status === 'completed_with_unverified' && !unproven ? '<p class="muted">One check could not be fully confirmed from the page, so take a quick look yourself if it matters.</p>' : ''}`);
     return paid() ? whatNext(r, true) : upsell(false);
   }
   if (!bugs.length) {
