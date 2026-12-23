@@ -1,8 +1,9 @@
 // Getting stuck: built from the 2026-12-22 20-app benchmark.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { chromium } from 'playwright';
-import { withinReachInPage, pageStateInPage, boxHolds, confirmTyped, wantsEnterInPage, goingInCircles, sameValue } from '../lib/page-truth.js';
+import { withinReachInPage, pageStateInPage, boxHolds, confirmTyped, wantsEnterInPage, goingInCircles, sameValue, followNewTab, byHint } from '../lib/page-truth.js';
 
 let browser, page;
 before(async () => { browser = await chromium.launch(); page = await browser.newPage(); });
@@ -74,4 +75,28 @@ test('going in circles is noticed, real progress is not', () => {
   assert.equal(goingInCircles(S('plus/1', 'plus/2', 'plus/3')), null, 'quantity 1, 2, 3');
   assert.equal(goingInCircles(S('a/1', 'b/2', 'a/1', 'b/2')), null, 'two rounds only');
   assert.equal(goingInCircles(S('add/1', 'back/2', 'add/3', 'back/4', 'add/5', 'back/6')), null);
+});
+
+test('a page of the same app in a new tab is followed, another site is not (Hotel Planisphere)', async () => {
+  const server = http.createServer((q, r) => { r.setHeader('content-type', 'text/html'); r.end(q.url === '/room' ? 'Room page' : '<a id=in target=_blank href="/room">Reserve</a><a id=out target=_blank href="http://localhost:' + server.address().port + '/room">Partner</a>'); }).listen(0);
+  await new Promise((r) => server.once('listening', r));
+  const c = await browser.newContext(); const p = await c.newPage();
+  await p.goto('http://127.0.0.1:' + server.address().port + '/');
+  assert.equal(await followNewTab(p, 1), '', 'no new tab');
+  await p.click('#out'); await p.waitForTimeout(500);
+  assert.equal(await followNewTab(p, 1), '');
+  assert.match(p.url(), /\/$/);
+  await p.click('#in'); await p.waitForTimeout(500);
+  assert.match(await followNewTab(p, 2), /\/room$/);
+  assert.equal(await p.innerText('body'), 'Room page');
+  await c.close(); server.close();
+});
+
+test('the box is found when the frame around it carries the same hint (Kanban)', async () => {
+  await page.setContent('<div placeholder="e.g. Make coffee"><input placeholder="e.g. Make coffee"></div><textarea placeholder="Notes"></textarea>');
+  const box = byHint(page, 'e.g. Make coffee');
+  assert.equal(await box.count(), 1);
+  await box.fill('Find the number');
+  assert.equal(await page.inputValue('input'), 'Find the number');
+  assert.equal(await byHint(page, 'Notes').count(), 1);
 });

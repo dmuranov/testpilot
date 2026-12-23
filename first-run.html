@@ -1113,7 +1113,8 @@ async function clickEverything() {
   const body = { appId: st.appId };
   if (st.appPw) { body.email = st.appEmail; body.password = st.appPw; }
   else if (st.savedLogin) body.useSavedLogin = true;
-  // Only signing in costs Claude tokens; a paid account pays that on its own key.
+  // Signing in costs Claude tokens; a paid account pays that on its own key. The
+  // second look at suspected buttons runs on the same key, else on TestPilot's.
   if (paid() && (body.email || body.useSavedLogin)) {
     if (!claudeKey()) return askKey(clickEverything);
     body.apiKey = claudeKey();
@@ -1202,13 +1203,14 @@ async function sweepReport(sweepId) {
   const dead = [];
   for (const i of items) if (i.verdict === 'no_effect' && !alive.has(bare(i.label)) && !dead.some((x) => bare(x.label) === bare(i.label))) dead.push(i);
   const named = (d) => items.filter((i) => (i.verdict === 'broken' || i.verdict === 'crashed') && i.detail === d.detail).map((i) => `"${i.label}" on ${i.page}`);
-  say(`<p>I clicked <b>${items.length}</b> buttons and links: <b>${count('works') + count('no_effect') - dead.length}</b> work${broken.length ? `, <b>${broken.length}</b> broken` : ''}${dead.length ? `, <b>${dead.length}</b> did nothing` : ''}${count('skipped') ? `, ${count('skipped')} skipped` : ''}${count('unreachable') ? `, ${count('unreachable')} I could not reach` : ''}.</p>
+  say(`<p>I clicked <b>${items.length}</b> buttons and links: <b>${count('works') + count('no_effect') - dead.length}</b> work${broken.length ? `, <b>${broken.length}</b> broken` : ''}${dead.length ? `, <b>${dead.length}</b> did nothing` : ''}${count('skipped') ? `, ${count('skipped')} skipped` : ''}${count('unreachable') ? `, ${count('unreachable')} I could not reach` : ''}${count('unconfirmed') ? `, ${count('unconfirmed')} I am not sure about` : ''}.</p>
     ${defects.length
       ? defects.map((d, i) => `<div class="problem"><b>${i + 1}.</b> ${esc(d.detail || '')}<div class="muted" style="margin-top:4px">${esc(named(d).slice(0, 4).join(', ') || (d.pages || []).join(', '))}${d.evidence ? ` · ${esc(String(d.evidence).slice(0, 160))}` : ''}</div></div>`).join('')
       : broken.length
         ? broken.slice(0, 10).map((i, k) => `<div class="problem"><b>${k + 1}.</b> "${esc(i.label)}" on ${esc(i.page)} is broken${i.detail ? `: ${esc(String(i.detail).slice(0, 160))}` : ''}</div>`).join('')
-        : dead.length ? '' : '<p>Nothing broken. ✅</p>'}
-    ${dead.length ? dead.slice(0, 8).map((i, k) => `<div class="problem"><b>${defects.length + k + 1}.</b> "${esc(i.label)}" on ${esc(i.page)} does nothing when clicked. I clicked it twice and nothing on the page changed.</div>`).join('') : ''}
+        : dead.length ? '' : count('unconfirmed') ? '<p>I found no problem I could confirm.</p>' : '<p>Nothing broken. ✅</p>'}
+    ${dead.length ? dead.slice(0, 8).map((i, k) => `<div class="problem"><b>${defects.length + k + 1}.</b> "${esc(i.label)}" on ${esc(i.page)} does nothing when clicked. I tried it again on a freshly opened page${i.seen ? `: ${esc(i.seen)}` : ' and nothing changed.'}</div>`).join('') : ''}
+    ${count('unconfirmed') ? `<p class="muted">Not sure about: ${esc([...new Set(items.filter((i) => i.verdict === 'unconfirmed').map((i) => `"${i.label}" on ${i.page}`))].slice(0, 6).join(', '))}. Something looked off, but I could not confirm a problem, so this is no alarm. One click yourself settles it.</p>` : ''}
     ${cov && cov.pagesChecked < cov.pagesInApp ? `<p class="muted">This covered ${esc(cov.pagesChecked)} of ${esc(cov.pagesInApp)} pages (${esc(cov.stoppedBecause || '')}). The other pages were not opened.</p>` : ''}`);
   // One message to paste: every broken and every dead control, by name and page.
   const lines = [
