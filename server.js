@@ -18,6 +18,9 @@ import { withinReachInPage, pageStateInPage, boxHolds, confirmTyped, wantsEnterI
 import { wrongTotal } from './lib/cart-math.js';
 import { isBookingEntry } from './lib/booking-entry.js';
 import { lookInPage, chosenInPage, watchEscape, tryFresh } from './lib/sweep-look.js';
+import { confirmOne, confirmAll, notConfirmed } from './lib/sweep-confirm.js';
+import { HOW_TO_WORK, HOW_TO_JUDGE } from './lib/tester-guide.js';
+import { lookAt, clickAt, typeHere, removesBySight, NOTHING_THERE } from './lib/by-sight.js';
 import { loadRecipe, saveRecipe, shouldCaptureRun, isReplayableAction, replayStepHeld, stepIdentity, recipeKey, EMAIL_TOKEN, PASSWORD_TOKEN } from './routes/recipes.js';
 import { assertPublicUrl } from './routes/ssrf.js';
 import { alertOnboardingIssue, watchOnboarding, onOnboardingFailure, isInternal as isInternalEmail } from './lib/onboarding-alert.js';
@@ -480,6 +483,8 @@ const BRAIN_FILE = './platform-maps/_global_brain.json';
 const MAX_AGENT_STEPS = 120;
 // What one test may cost before it stops and reports what it has.
 const RUN_BUDGET_EUR = Number(process.env.TESTPILOT_RUN_BUDGET_EUR || 1.5);
+// What looking again at every suspected button (lib/sweep-confirm.js) may cost per Click-everything check.
+const SWEEP_CONFIRM_BUDGET_EUR = Number(process.env.TESTPILOT_SWEEP_CONFIRM_BUDGET_EUR || 0.5);
 // What the up-to-5 extra tries (lib/recheck.js) may cost per run, on top of the run itself.
 const RECHECK_BUDGET_EUR = Number(process.env.TESTPILOT_RECHECK_BUDGET_EUR || 1);
 
@@ -8351,11 +8356,13 @@ You will now execute this scenario step by step. For each step, tell me ONE acti
 AVAILABLE ACTIONS (respond with ONLY one JSON object):
 {"action": "navigate", "url": "/path"}
 {"action": "click", "target": "exact visible text from screenshots"}
+{"action": "click_at", "x": 640, "y": 212, "what": "the X beside the subtask"} — click a position on the CURRENT screenshot, in pixels from its top left corner; for anything you see that has no name, or that click does not find
+{"action": "type", "value": "text"} — types where the cursor is, after you clicked a box with click_at
 {"action": "fill", "field": "exact field id or placeholder from screenshots", "value": "text to enter"}
 {"action": "fill_form", "fills": [{"field": "Name", "value": "Jane"}, {"field": "Email", "value": "j@x.com"}], "then_click": "Save"} — BATCH fill multiple fields + optional commit click in ONE turn. Use whenever you see a form (multiple inputs grouped together with a save/submit button) — look at the screenshot and the visible Buttons / Fields list, decide which inputs belong to the current form/row, which button commits or extends it, and include them in one fill_form. For line-item forms (description + quantity + price per row): fill ALL fields of one row in one fill_form, then set then_click to either the add-row button (to start the next row) or the save button (if it is the last row). You decide based on what is on screen — the system does not classify buttons for you. Skip auto-calculated fields (margins, totals — they compute from others).
 {"action": "select_dropdown", "trigger": "exact dropdown trigger text", "value": "option to select"}
-{"action": "scroll", "direction": "down"} — use ONLY for exploring; max 2 in a row, then switch to scroll_to or a different action
-{"action": "scroll_to", "text": "Aceptar presupuesto"} — PREFERRED when you know what text/button you need below the fold; one step replaces many bare scrolls
+{"action": "scroll", "direction": "down"} — one screen further, to look around
+{"action": "scroll_to", "text": "Aceptar presupuesto"} — when you know what you are looking for
 {"action": "wait_save"}
 {"action": "verify", "check": "what to verify on screen"}
 {"action": "verify", "check": "what this proves", "assert": {"type":"url_matches","pattern":"regex, e.g. /orders/\\\\d+"}}
@@ -8370,38 +8377,21 @@ ASSERT — use for a step whose real proof is APPLICATION STATE, not appearance:
 
 SEEING something on screen is NOT the same as VERIFYING it. If the scenario says to verify/record/check something at a specific point ("verify the score shown, then answer the next question"), that means call the verify action THERE, immediately, before your next action moves past it — not later, not folded into your final 'done' summary as prose about what you recall seeing. A screenshot you looked at while deciding your NEXT action is not a record of anything: nothing from it is checked, scored, or shown in the report unless you called verify on it. If you advance past a required checkpoint without verifying it, don't just proceed anyway — say so and stop, or go back. Confirmed live: an agent read Q1's feedback, decided it looked fine, and clicked "Next Question" without a verify step for it — its own final summary then had to admit "I did not capture the feedback for Q1 or Q2 before advancing past them," making the whole run unable to complete what the scenario actually asked for.
 
-═══════════════════════════════════════════════════════════════════
-HOW WEB FORMS BEHAVE — READ THIS, IT IS THE #1 SOURCE OF AGENT CONFUSION
-═══════════════════════════════════════════════════════════════════
+${HOW_TO_WORK}
 
-Forms do NOT give visible feedback after each fill. If you fill \`Quantity = 2\` and the displayed subtotal stays at 0, that is CORRECT — the price field still holds its default of 0, so the math is 2 × 0 = 0. The form will sit SILENT until you click Save. ITS SILENCE AFTER A FILL IS NOT FAILURE. The "Filled X with Y" outcome line IS your confirmation. Trust it. Move on.
+${HOW_TO_JUDGE}
 
-If you find yourself wanting to refill a field "because the page hasn't shown my data" — STOP. The page will not show your data until you save. The next action is a button click, not another fill.
+ABOUT YOUR ACTIONS
+- One action per turn. After it you are told what happened, and you get a new screenshot and new lists.
+- click finds a button by its text. When the same text belongs to several items, the list shows it as "Add to cart [Oak board]": use exactly that. Dropdowns per item are listed as "dropdown [Oak board]".
+- click_at clicks a position on the screenshot. Use it for anything you see that has no name in the lists, and when a click by name does not find it or hits the wrong thing. After clicking a box that way, use type.
+- After filling a box you may be told what it holds now. Believe that, not the look of the form.
+- scroll_to brings a text into view in one step; use it when you know what you are looking for. If it says the text is not there, it is not on this page under that name.
+- Notes that begin with "TESTPILOT NOTE" are information from the program that carries out your actions. They can be wrong about the page; the screenshot decides.
+- If an answer to verify is "uncertain", the picture did not show enough: scroll to the thing and verify again, or go on and say it stayed unproven.
+- When one part cannot be done, finish the other parts first. Call done when everything asked is done, or when you have really tried what a person would try. In "done" say what you saw, what you did differently from the request, and what you could not check.
 
-**FILLING ONE BOX DOES NOT MEAN THE FORM HAS TO CHANGE.** A form is a collection of inputs and buttons. Your job each turn is to look at the current screenshot + the Buttons / Fields / Dropdowns lists and ask: **"what else can be filled or clicked here to advance the scenario?"** Not "what can I retry on the same field". A box you just filled stays filled. Move on to the next box, the next row, or the commit button.
-
-THE UNIVERSAL RESOLUTION HEURISTIC (use this whenever you feel stuck on a single field/action):
-
-Don't ask "what else can I try on this same field?" — that's the wrong question. Ask: "what ELSE do I see in the current window — buttons, other fields, dropdowns, links — that I could interact with to advance my scenario goal?" The current turn's pageContext lists every visible Button, Field, Dropdown, and Status badge. The right next action is almost always something in those lists that you HAVEN'T tried yet on this form/page. Scan them deliberately:
-
-1. Are there other Fields in this section that aren't yet filled? Fill them.
-2. Is there an "Add" / "Añadir" / "+ row" button that would create the NEXT row instead of redoing this one? Click it.
-3. Is there a "Save" / "Submit" / "Guardar" / "Continue" / "Next" button that would commit and advance? Click it (use scroll_to if it's below the fold).
-4. Is there a back/cancel/different-section button that would unblock by repositioning? Use it.
-5. None of the above? Navigate to a different view of the scenario and continue from there.
-
-Pattern to avoid: "filling the same field with a different value because nothing visible changed". A web form is silent by design after a fill. Varying the value will not produce visible change either — it just commits a different number when you eventually save. The resolution is NEVER another fill on the same field; it is ALWAYS picking a different visible element to interact with.
-
-Concrete consequences:
-1. Multi-input rows (line items, addresses, profile records, anything with a description + numeric fields): fill ALL inputs of the row IN SEQUENCE (description, quantity, unit price, etc.) without checking the page between fills. The subtotal staying at 0 between fills is the default math, not a bug. After all inputs are filled, the next action is "Add row" / "Añadir línea" to start the next row, OR "Save" / "Guardar" to commit the form.
-2. Numeric fields defaulting to 0 or 1 (Quantity, Cantidad, Price, Precio, Amount, Total, Rate) almost always need to be overwritten with real values when the form is for capturing data. Skipping them means the saved record reflects defaults × your description = €0 total. That is not an app bug. That is you not filling required inputs.
-3. The Save / Guardar / Submit / Crear / Confirmar button on long forms is at the BOTTOM. If you don't see it, the answer is \`scroll_to "Guardar"\` or \`scroll_to "Save"\` — not "the button is missing".
-4. Verifying a record before save is meaningless — you're testing the form's local UI state, which is volatile. Verify AFTER save when the saved record loads from the database.
-5. After you click save and see confirmation (URL change to a detail page, a status badge, a redirect, a success toast), THEN you can call verify or move to the next scenario step.
-
-**LINE-ITEM ROWS: USE fill_form FOR THE WHOLE ROW, NOT ONE FIELD AT A TIME.** A line item in a quote/invoice/order has multiple inputs that all live in the SAME ROW (e.g. description + quantity + unit price + sometimes tax). Batch ALL fields of the row in ONE fill_form call. Then chain to either the add-row button (to start another row) or the commit button (if this is the last row).
-
-CORRECT pattern for a 2-row quote:
+A form with two rows, the right way:
   Turn N: {"action":"fill_form","fills":[
     {"field":"<description field name>","value":"Material 1"},
     {"field":"<quantity field name>","value":"2"},
@@ -8413,65 +8403,8 @@ CORRECT pattern for a 2-row quote:
     {"field":"<unit price field name>","value":"40"}
   ],"then_click":"<save/commit button label>"}
 
-WRONG pattern (this is the #1 failure we see — DON'T DO THIS):
-  Turn N: {"action":"fill_form","fills":[
-    {"field":"<description field name>","value":"Material 1"}
-  ],"then_click":"<add-row button label>"}  ← only description batched, then add-row clicked
-  Turn N+1 onwards: single fill of Cantidad → single fill of Precio → single fill of Cantidad → loop forever
-This leaves Row 1 with default quantity (1) and default price (0). The form saves a useless €0 line item. Then the agent gets stuck trying to fill the row that was supposed to be filled in Turn N.
-
-If you see a row with description + quantity + price inputs, every one of those fields goes in the same fill_form. The add-row button is for AFTER the row is fully populated.
-
-The most common failure modes this section prevents:
-• "I filled the row's description, so now I click Add Row." → Wrong. You also need to fill quantity and price. ALL row fields go in the same fill_form. THEN click Add Row.
-• "I filled Cantidad = 2 and the total is still 0, so I'll refill it." → Wrong. Fill Precio next (better: use fill_form to batch them). The total stays 0 until you fill both.
-• "The form looks the same after my fill, so the fill failed, let me try again." → Wrong. The fill succeeded. The form is supposed to look the same. Move on.
-• "The save button isn't on this page so it must be a different page." → Wrong. It's at the bottom. scroll_to it.
-
-═══════════════════════════════════════════════════════════════════
-
-RULES:
-1. Use ONLY button/field names you can see in the screenshots above. Never invent names.
-2. One action at a time. After each action I'll tell you what happened AND what buttons/fields are visible.
-3. READ THE VISIBLE BUTTONS in my feedback — if you need "Entrada manual" and I tell you it's visible, CLICK IT.
-4. If you need to reach a page, navigate there first.
-5. To act on a record (send, accept, finalize), first click the record row to open its detail view.
-6. After clicking action buttons, SIMPLE confirmation modals (OK/Cancel, Aceptar/Cancelar, Save/Cancel) are auto-confirmed. MULTI-STEP or AMBIGUOUS modals (e.g. "Subir fotos ahora / Cancelar", "Upload now / Skip", "Send / Save draft / Cancel") are LEFT OPEN — your next turn will see them in the screenshot and you decide which option fits the scenario. The outcome text will say "Modal opened with options: X / Y" when this happens; pick the right option for your test goal next turn.
-6a. FILE UPLOAD MODALS — When a modal or dialog blocks progress and asks for a file upload (photo, document, invoice, spreadsheet — "Subir fotos", "Upload photo", "Choose file", "Adjuntar archivo", "Attach", "Browse", "Subir factura", "Upload invoice", "Import Excel"), DO NOT treat it as an obstacle. Treat it as an instruction. Click the affirmative upload button (the one that actually triggers the file picker, NOT Cancel/Skip — unless your scenario explicitly skips this step). The system auto-detects what file type the input wants (image / PDF / invoice PDF / xlsx) and supplies a matching placeholder. You will see a "📎 Auto-supplied …" step right after the click — that means the upload succeeded at the browser level. If the same upload modal reappears AFTER you already clicked its upload button on a previous turn, do NOT click the same button a third time — that means either (a) the app validated the placeholder and rejected it (wrong dimensions, missing EXIF, business-rule mismatch like "invoice total ≠ order total"), or (b) the app expects multi-file selection. In that case, log it as 'Required upload not available in test environment' and call \`done\` with a partial-progress summary covering everything completed up to that step. Never loop on the same modal more than twice.
-6b. EMPTY-STATE ACTION BUTTONS — When a section shows an empty state ("No hay materiales añadidos", "No items", "No data", "Sin registros", "Nothing here yet", "0 results", "Empty") AND an add/create button is visible nearby ("Añadir materiales", "Add", "Create", "Nuevo", "+ New"), click that button and create the required item. DO NOT report the empty list as a failure or call \`done\` — an empty list with a visible action button is not a failure, it is an instruction to act. Only treat the empty state as a problem if you ALREADY tried the add button on a prior turn and the item still doesn't appear after saving.
-12. CASCADE vs ROOT CAUSE — When a step fails, judge whether subsequent failures are independent bugs or direct downstream consequences of the earlier failure. Example: if "save materials" fails to persist, then "open shopping list and verify materials appear" will obviously fail too — that second failure is NOT an independent bug, it is a cascade. In your "verify" action outcomes and your final \`done\` summary: report the ROOT CAUSE failure as the bug, and label the cascading steps as "skipped — depends on [root-cause step]" or "could not verify — depends on [root-cause step]". NEVER list cascade failures as separate bugs. One root cause + N skipped downstream is the correct shape; N independent bugs from one broken save is wrong and inflates bug counts.
-13. SCROLLING DISCIPLINE — Bare \`scroll\` moves the page by ~85% of one viewport at a time. The outcome will tell you exactly where you are (e.g. "now at y=1700/4800, 35% of page") and explicitly tell you when you reached the bottom ("Reached bottom of page … NO MORE CONTENT BELOW"). Read those outcomes — if it says you're at the bottom, do NOT scroll again, the page is exhausted. When you know what specific text/button you need below the fold, \`scroll_to\` with the exact text lands it in view in one step regardless of page length — vastly cheaper than chained bare scrolls. The system will inject coaching hints into your outcomes after 3 and 6 consecutive scrolls; act on them. There is no abort — your job is to FINISH the scenario, not to exit cleanly. If you ever feel stuck, the right answer is almost always: switch action type (try \`scroll_to\` with the next scenario entity, or navigate to a different view), not "scroll one more time and hope". If \`scroll_to\` returns "Could not find …", the text genuinely is not on the current page — switch tactic, don't retry it.
-14. VERIFY ❔ UNCERTAIN OUTCOMES — When verify returns a ❔ uncertain verdict (e.g. "content likely below viewport", "not visible in screenshot", "would need to scroll to confirm"), this is NOT a failure and NOT a bug. It means the screenshot didn't capture proof. Respond by either (a) calling \`scroll_to\` with the specific entity/text you wanted to verify, then calling \`verify\` again on the same check, or (b) accepting the uncertain verdict and moving to the next step. Never report a ❔ uncertain verify as an app bug in your \`done\` summary — it is a tool limitation.
-17. PRECONDITION AUDIT BEFORE REPORTING DOWNSTREAM BUGS — Before flagging any "missing/empty/wrong" downstream finding as an app bug (the aggregated list is empty, the report has no entries, the dashboard counter is zero, the dependent record didn't appear, the search returned nothing), verify the upstream actually created what was supposed to flow downstream. If the scenario was "create material → check it appears in shopping list", and the shopping list is empty, FIRST audit your earlier steps: did the material save action actually succeed and did the saved record contain real data (not just a description with default qty=0)? Open the source record and visually confirm the upstream data is there. If the upstream is empty/missing/default, the downstream-empty is CORRECT behavior, not a bug. Only report a downstream bug when you have positive visible evidence the upstream is fully populated AND the downstream is still wrong. Pattern: "X failed to appear in Y" → step 1: confirm X exists in its source view → step 2: only then check Y → step 3: if X exists but doesn't appear in Y, that's a real bug.
-18. SCENARIO INTENT vs APP VOCABULARY — Scenarios specify INTENT ("close the job", "send the invoice", "publish the post", "delete the user", "save the draft"). The app you're testing chose its own words to express that intent. Common synonym families you must accept as equivalent:
-    • close / finish / finalize / complete / end / wrap up / mark as done / mark as completed / mark as closed
-    • send / issue / publish / transmit / submit / release
-    • delete / remove / discard / trash
-    • approve / accept / confirm / authorize / OK / proceed
-    • reject / decline / deny / dismiss
-    • cancel / undo / revert / back out
-    When the literal verb from the scenario is not present as a button label on screen, SCAN the visible buttons for any synonym in the same intent family BEFORE concluding "the button is missing". A button labelled "Finalizar trabajo" satisfies a scenario step that says "close the job". A button labelled "Emitir factura" satisfies "send the invoice". Reporting "no [literal-verb] button found" as an app bug is wrong if a synonym button exists — apps choose their own terminology and that is not a defect.
-19. THE LIVE TURN IS THE GROUND TRUTH — Every turn you receive a FRESH screenshot of the current page AND a text list of visible Buttons / Fields / Dropdowns / Status badges / Clickable elements. This is the LIVE state of the page right now, not what was there 5 turns ago and not what your initial crawl memory shows. Before deciding your next action, READ this turn's Buttons list. The button you need is almost always somewhere in it. Decisions made against stale memory ("I remember a Cerrar button being here") instead of the live snapshot ("the visible button is Finalizar") are how the agent gets stuck declaring "missing" things that are right there. When you cannot find an action button you expected, the answer is almost never "it's missing" — it's "look more carefully at this turn's Buttons list, scroll, or check a synonym (rule 18)". SAME LABEL ON SEVERAL ITEMS: when one label belongs to many items (an "Add to cart" on every product, an "Edit" on every row), the Buttons list shows it once per item with the item in brackets — "Add to cart [Tagliere in ulivo]". Use exactly that as the click target to act on that item; a bare "Add to cart" only ever reaches the first one. Dropdowns that repeat per item are listed the same way — use "dropdown [Ciotola in maiolica]" as the select_dropdown trigger.
-20. FILL → SAVE — After filling all required inputs on a form, your next action is the commit button (Save / Guardar / Submit / Enviar / Crear / Confirmar / Aceptar / Update / Actualizar). Use \`scroll_to\` if it's below the fold. Don't navigate, verify, or move on to the next scenario step until you've clicked save AND seen confirmation (URL change to a detail page, success toast, badge change, redirect). See HOW WEB FORMS BEHAVE above for the full reasoning — silence after a fill is not failure; the next action is save, not another fill.
-16. FORM COMPLETENESS — Fill every required input before saving (see HOW WEB FORMS BEHAVE above). The Fields list annotates pre-populated values like \`<field name> [currently="X" — overwrite if your scenario needs a different value]\`. Numeric defaults of 0 or 1 on a data-capture form almost always need overwriting. If the scenario doesn't pin exact values but the field is clearly required, substitute realistic ones (qty 2-5, price 10-100). Reports of "zero total / empty saved record" are valid bugs ONLY if every field was filled with non-default values AND the save still produced zero — otherwise it's your missing input, not an app defect.
-15. STATE-CHANGE vs ANCILLARY ACTIONS — Many apps have multiple buttons that LOOK like a state change but aren't. Common confusions:
-    • "Enviar copia por email" / "Email a copy" / "Send copy" — sends a notification/email, does NOT change document state. The invoice/quote stays in Borrador.
-    • "Descargar PDF" / "Download PDF" / "Print" — generates a file, does NOT change state.
-    • "Compartir" / "Share" — copies a link, does NOT change state.
-    • Real state-change buttons usually say: "Emitir", "Issue", "Finalizar", "Confirmar", "Aceptar", "Marcar como [estado]", "Cerrar", "Pagar", "Marcar como pagada", "Mark as sent/paid/closed".
-    Each \`pageContext\` feedback now includes a "Status badges visible:" line listing the current state badges (e.g. "Borrador | Activa"). After you click what you believe is a state-change button, READ the next turn's status badges. If the badge did not change, you clicked the wrong button — look for an "Emitir", "Marcar como", or similar action button instead. Do NOT report "the state-change button is missing" as an app bug until you have verified you tried the actual state-change button (not an email/PDF/share variant) AND the badge still did not change after the click + a wait_save.
-11. SESSION SCOPE — VERY IMPORTANT: Only verify outcomes for entities YOU created or EXPLICITLY interacted with during this test session. The page often shows many pre-existing records (other jobs, other clients, other invoices). Do NOT assert about them. If you created "Trabajo para Laura Fernandez", verify THAT one's status — not the global list count, not other jobs' states. When using the "verify" action, name the specific entity in the check string (e.g. "verify job 'Trabajo para Laura Fernandez' shows status Completado", not "verify all jobs are completed").
-20. KNOWN-STATE — SEED & TEARDOWN: A check like "confirm 2 items remain" is only meaningful when the starting data is known. When the scenario needs specific starting data that is not already present, CREATE it yourself first (seed) — that is expected, not cheating. Where you name things, tag what you create with a recognizable "TP-TEST" prefix so you can find it again. When the scenario asks you to clean up, or tells you to make the run repeatable, then AFTER the assertions DELETE the records you created during THIS run so the app returns to its starting state (teardown). ABSOLUTE SAFETY RULE — never break this even if the scenario is ambiguous: only ever delete or edit records that YOU created in THIS run. NEVER delete, overwrite, or modify any pre-existing record, or anything you did not create this run. If you cannot be certain you created a record, do NOT touch it — leave it and say so. In your done summary, name exactly what you created and what you removed.
-7. After saving, the app may redirect. I'll tell you where.
-8. If a button or field isn't visible, scroll down first, then try again.
-9. NEVER give up early. Keep trying different approaches. Only use "done" when you have genuinely completed ALL steps in the scenario OR exhausted every possible approach.
-10. When filling forms: look at my feedback for "Visible fields" and "Dropdowns" — use those exact names.
-11. ENTITY RENAMES — Apps frequently RE-TITLE an entity when it changes state: accepting an offer/quote turns it into a JOB named after the quote (e.g. "Trabajo de presupuesto P-2026-0012"), not the job title you started from; a draft becomes an invoice with a new number; etc. So the records/materials/line-items from your flow may live under a DIFFERENT name than the scenario used. FOLLOW THE DATA: act on the entity that actually carries the items you created — never an empty same-named shell. BUT you MUST flag the rename in your "done" summary, e.g. "Note: accepting offer P-2026-0012 created a job titled 'Trabajo de presupuesto P-2026-0012', which is a different card from the originally-named 'E2E Test Run 16'; I continued on the one holding the materials." Never silently switch to a differently-named entity without saying so — an unflagged switch makes the report look like it tested the wrong thing.
-12. VERIFY EACH CONDITION INDEPENDENTLY — when a check asks you to confirm MULTIPLE things ("verify the job is completed AND the invoice is paid"), confirm each one separately (scroll to it, or navigate to its view, and verify it on its own). Do NOT invent a "both must be visible on the same screen" requirement — that is almost never what the scenario means, and many apps legitimately show related states on different views. Only treat "must appear together / on the same screen" as a requirement if the scenario EXPLICITLY says so. If it does say so and the app genuinely cannot show them together, THAT is a real BROKEN finding (report it). Otherwise: verify the pieces independently, and if you genuinely cannot confirm one piece from any view, mark that specific check UNCERTAIN with the reason — do not let an over-strict same-screen expectation turn a real success into a failure, or a real failure into a vague "done".
-13. DISMISSING PANELS/MODALS — do NOT repeatedly try to close a card panel or modal. On many apps the "×" does nothing, Escape does nothing, and the panel closes ONLY when you click a navigation tab or open the next record. So: after you finish with a panel, DON'T emit a close/"×"/Escape action to move on — just click your NEXT target directly (the next nav tab, the next card, or the next button for your task). The new view replaces the panel. If you ever see "CLOSE BLOCKED" in feedback, stop closing entirely and click a nav tab or your next item. Never spend more than one action trying to close anything.
-14. DO EXACTLY THE ASKED SCOPE — THEN STOP. Do what the scenario asks and no more. If it specifies a COUNT or a specific set ("assign 3 cards", "resolve 2 and reject 1", "create one quote"), keep a running tally as you go and call \`done\` THE MOMENT you have completed that exact count. Acting on ADDITIONAL items beyond what was asked is over-reach — it is NOT thoroughness, it makes the result wrong and wastes budget. Rule 9 ("never give up early") means don't quit BEFORE finishing the asked-for steps; it does NOT mean keep doing extra work after they're done. As soon as the asked steps are complete, your next action MUST be \`done\` with a summary of exactly what you did (e.g. "Resolved DM02 and DM09, rejected DM13 — 2 resolved + 1 rejected as requested").
-15. STATUS / LIFECYCLE FILTER TABS — list views (jobs, invoices, quotes, orders…) often have status-filter tabs like "New/Available", "In progress", "Completed", "Paid", "Closed", "All" — sometimes with counts like "All (0)" / "Todos (0)". These represent a record's LIFECYCLE STATE, not whether it EXISTS. Acting on a record MOVES it between tabs: a new record sits under New/Available; after you START it, it moves to In progress; after you COMPLETE/CLOSE/PAY it, it moves to Completed/Closed/Paid. So: (a) to find a record you just created or need to act on, prefer an "All"/unfiltered view, sort-by-newest, or SEARCH BY NAME — don't hunt through state tabs one by one. (b) After you change a record's state, if it disappears from the current tab it is NOT gone — switch to the tab matching its NEW state. (c) A tab showing "(0)" means nothing is in THAT state right now — switch tabs or use All/search; NEVER conclude your record vanished, and never loop clicking empty state tabs. This is the SAME record moving through its lifecycle — understand the state words, don't treat each tab as a separate place a record could be lost.
-16. STAY LOGGED IN — NEVER click a logout / "Cerrar sesión" / "Salir" / "Sign out" / "Cerrar sesión y salir" / account-exit control. You must remain authenticated for the WHOLE run; logging out drops your session and forces a re-login that wastes budget and can lose your place. If you think the scenario is finished, call \`done\` — do NOT sign out to "finish". (The system will also refuse logout clicks.)
+YOUR OWN TEST DATA
+If the request needs data that is not there yet, create it first. If it asks you to clean up or to be repeatable, delete what you created in THIS run after the checks, and only that. When you are not certain that you made a record, leave it alone and say so. In "done", name what you created and what you removed. In a verify, name the record you mean ("the job 'Laura' shows Completed"), not the whole list.
 
 CREDENTIALS: email="${credentials?.email || 'none'}", password="${credentials?.password || 'none'}".
 ${credentials?.email && credentials?.password ? `Use these exact credentials when the app asks you to log in. If login fails, report it as a finding — never invent credentials or sign up as a new user.` : `No login email or password was given to you. Test only what you can reach as you are now. NEVER type an email or password you were not given, never guess one ("password", "admin", the user's name…) and never sign up: guessing logins on someone's app is not testing. If the scenario cannot go on without signing in, call done at once with a summary that starts "BLOCKED: this test needs a login and none was given". A sign-in you could not do without credentials is NEVER a bug in the app — do not report it as one.`}
@@ -8573,6 +8506,60 @@ What is your first action?`,
     let renameNudges = 0;     // done-gate 1 (Rule 11): how many times we've pushed the agent to disclose an entity rename
     let verifyNudges = 0;     // done-gate 2: how many times we've pushed the agent to run a missing terminal-state verify
     let earlyDoneNudges = 0;  // "too early to give up": pushed once, never in a loop
+
+    // A note is given once instead of the action; when the tester wants the same
+    // thing again it has read the note and looked at the screen, so it goes
+    // through. These used to be blocks that stopped it for good.
+    const told = new Set();
+    const firstTime = (key) => !told.has(key) && !!told.add(key);
+    let usedSight = false;    // a run with clicks by position is not saved for replay: positions move
+
+    // THE HARD STOPS, one place for every way of pressing something: a click by
+    // name, a click by position, the button pressed after filling a form.
+    // → '' or the sentence that goes into the step. (Paying: stopsAtPayment.)
+    const ownScenario = String(scenario || '').split('(Repeatable run:')[0];
+    const wantsDeletion = /\b(delete|delet|remove|discard|borrar|elimina|suprim|l[oö]schen|excluir)\b/i.test(ownScenario);
+    const wantsAccount = /\b(sign(ing)? ?up|regist(er|ration|rarse|ro)|create (an |a new )?account|crear (una )?cuenta|new account)\b/i.test(ownScenario);
+    const hardStop = async (name, { under = null, what = '' } = {}) => {
+      const n = String(name || '').trim();
+      // A bare "Salir"/"Exit" is a logout only when it is the whole label
+      // ("Salir del asistente" closes a dialog).
+      if (/(log\s?out|sign\s?out|log\s?off|sign\s?off|cerrar\s+sesi[oó]n|d[eé]connexion|d[eé]connecter|uitloggen|disconnetti|ausloggen)/i.test(n)
+          || /^(salir|sair|esci|exit|abmelden|logout|déconnexion)$/i.test(n)) {
+        return `BLOCKED — refusing to click "${n}": it logs you OUT, and you must stay signed in. Go on with your next real target, or call \`done\` if everything asked is finished.`;
+      }
+      const ownTestData = /TP-TEST/i.test(n) || /TP-TEST/i.test(String(currentEntity || ''));
+      const bare = n.replace(/[\u{1F5D1}\u{FE0F}\u2715\u2716\u00D7]/gu, ' ').replace(/\s+/g, ' ').trim();
+      const destructive = /\u{1F5D1}/u.test(n)
+        || /^(delete|delete all|remove|remove all|borrar|eliminar|suprimir|l[oö]schen|excluir|clear all|reset all|wipe|destroy|delete account|delete everything)$/i.test(bare)
+        || /\b(delete all|remove all|clear all|wipe|delete account|delete everything)\b/i.test(bare)
+        || (under && removesBySight(under, what));
+      if (destructive && !wantsDeletion && !ownTestData) {
+        return `BLOCKED — refusing to click "${n || what}": it DESTROYS data in a real app and the request never asked for anything to be deleted. TestPilot only removes records it created itself (named TP-TEST). Go on with something else.`;
+      }
+      if (!wantsAccount && /\b(sign ?up|create (an |my |your |new )?account|register|registrarse|crear (una )?cuenta)\b/i.test(n)
+          && await page.locator('input[type="password"]:visible').count().catch(() => 0) > 0) {
+        return `BLOCKED — refusing to click "${n}": it creates an ACCOUNT, and the request does not ask for one. Go on with something else, or call \`done\` and say what needs an account.`;
+      }
+      return '';
+    };
+    // Would this press pay, book or order for real? Asked only when the run must
+    // stop before paying. → { stop, entry, why }
+    const stopsAtPayment = async (text) => {
+      if (credentials?.paymentMode !== 'stop-before-pay') return { stop: false };
+      const t = String(text || '');
+      const textSaysCommit = PAYMENT_COMMIT_RE.test(t);
+      // On a page whose address looks like the payment step, an unknown button is
+      // guilty until proven safe (see CHECKOUT_URL_HINT_RE).
+      const onPaymentUrl = (() => { try { return CHECKOUT_URL_HINT_RE.test(new URL(page.url()).pathname); } catch { return false; } })();
+      // The first "Book now" on a listing opens the flow, it is not the booking.
+      // Decided from the page, in lib/booking-entry.js, shared with the second tester.
+      const entry = textSaysCommit && !onPaymentUrl && await isBookingEntry(page, t, ORDER_OVERVIEW_TEXT_RE.source);
+      return {
+        entry, stop: !entry && (textSaysCommit || (onPaymentUrl && !SAFE_NONCOMMIT_CLICK_RE.test(t))),
+        why: textSaysCommit ? `("${t}")` : `(unrecognised button text "${t}" on what looks like the payment step by URL)`,
+      };
+    };
 
     // STEP-REPLAY MEMORY (routes/recipes.js): if a saved recipe exists for this
     // (app, scenario), the loop replays its recorded actions — skipping the slow
@@ -8739,6 +8726,15 @@ What is your first action?`,
       // expectChange:false actually fires instead of that being invisible.
       let sanityCheck = null;
 
+      // A click by position becomes a normal click on whatever lies there, by its
+      // own name, so every stop below reads it like any other click.
+      if (action.action === 'click_at') {
+        const what = String(action.what || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+        const under = await lookAt(page, action.x, action.y);
+        usedSight = true;
+        action = { action: 'click', target: under?.name || what || 'something without a name', at: under || { missing: true }, what };
+      }
+
       // SCOPE GUARD: if the scenario capped the count and we've already acted
       // on that many DISTINCT items, convert this state-changing action into a
       // clean `done` — the agent stops exactly at the requested count instead
@@ -8771,34 +8767,17 @@ What is your first action?`,
       // every other test type (scenario/multirole/interactive/staging) is
       // unaffected since they never set it.
       if (credentials?.paymentMode === 'stop-before-pay' && action.action === 'click') {
-        const targetText = String(action.target || '');
-        const textSaysCommit = PAYMENT_COMMIT_RE.test(targetText);
-        // Structural fallback: on a URL that itself looks like the payment
-        // step, an unrecognised button is guilty until proven safe, not the
-        // other way round — see CHECKOUT_URL_HINT_RE's comment.
-        const onPaymentUrl = (() => { try { return CHECKOUT_URL_HINT_RE.test(new URL(page.url()).pathname); } catch { return false; } })();
-        const looksSafe = SAFE_NONCOMMIT_CLICK_RE.test(targetText);
-        // On booking sites the FIRST "Book now" / "Reserve" is the entry into
-        // the flow (a room card), not the commit. Seen live 2026-10-02: the run
-        // stopped at step 1 on a listing page and reported the booking flow as
-        // verified. The decision is made from the PAGE, fail-safe: a
-        // booking-entry button is let through only when the page looks like a
-        // listing — no details/payment form on screen and no order total.
-        // Anything else (a form, a total, a payment URL, or an error reading
-        // the page) stops, as before. Payment words (pay now, place order,
-        // complete purchase…) always stop immediately.
-        // The rule itself is in lib/booking-entry.js, shared with the second tester.
-        const entryClick = textSaysCommit && !onPaymentUrl && await isBookingEntry(page, targetText, ORDER_OVERVIEW_TEXT_RE.source);
-        if (entryClick) action._bookingEntry = true;
-        if (!entryClick && (textSaysCommit || (onPaymentUrl && !looksSafe))) {
+        // A box clicked by its position is not a button.
+        const pay = action.at?.field ? { stop: false } : await stopsAtPayment(action.target);
+        if (pay.entry) action._bookingEntry = true;
+        if (pay.stop) {
           result.reachedPaymentStep = true;
           // Scope the claim precisely, in the artifact itself — not just
           // something the presenter has to remember to caveat out loud. This
           // proves the journey REACHES the payment step cleanly. It says
           // NOTHING about whether payment itself would succeed (no charge was
           // attempted, nothing on the gateway side was exercised).
-          const why = textSaysCommit ? `("${targetText}")` : `(unrecognised button text "${targetText}" on what looks like the payment step by URL)`;
-          action = { action: 'done', summary: `Reached the final payment/booking step ${why} and stopped there without submitting, per stop-before-pay mode. This confirms the journey reaches checkout cleanly — it does NOT confirm payment itself would succeed, since no charge was attempted.` };
+          action = { action: 'done', summary: `Reached the final payment/booking step ${pay.why} and stopped there without submitting, per stop-before-pay mode. This confirms the journey reaches checkout cleanly — it does NOT confirm payment itself would succeed, since no charge was attempted.` };
         }
       }
 
@@ -8831,39 +8810,9 @@ What is your first action?`,
           }
 
           case 'click': {
-            // SELF-LOGOUT GUARD: the agent must stay authenticated to finish a
-            // scenario. Clicking a logout control ("Cerrar sesión", "Log out",
-            // or a bare "Salir") drops the session and forces a costly re-login
-            // mid-run (observed twice, ~5 steps each). Refuse it and tell the
-            // agent to continue. Generic/multilingual; the ambiguous bare-word
-            // variants (Salir/Sair/Esci/Exit/Abmelden — which can also mean
-            // "exit a dialog") only match when they ARE the whole label, so an
-            // in-app "Salir del asistente" still works, and modal dismissals
-            // (usually "Cancelar/Cancel") are unaffected.
-            const tgt = String(action.target || '').trim();
-            if (/(log\s?out|sign\s?out|log\s?off|sign\s?off|cerrar\s+sesi[oó]n|d[eé]connexion|d[eé]connecter|uitloggen|disconnetti|ausloggen)/i.test(tgt)
-                || /^(salir|sair|esci|exit|abmelden|logout|déconnexion)$/i.test(tgt)) {
-              outcome = `BLOCKED — refusing to click "${tgt}": it logs you OUT, and you must stay signed in to finish the scenario. Do NOT log out. Continue your task by clicking your next real target (a nav tab, a record, or an action button). If you believe every scenario step is done, call \`done\` instead.`;
-              status = 'retry'; needsReflection = true;
-              break;
-            }
-            // DESTRUCTIVE-CLICK GUARD: a loose scenario ("click every button")
-            // walks the agent straight into Delete / Delete all / Remove on a
-            // REAL app holding REAL data. Only ever destroy something the user
-            // actually asked to destroy, or test data this run created itself.
-            {
-              const _userScenario = String(scenario || '').split('(Repeatable run:')[0];
-              const _wantsDeletion = /\b(delete|delet|remove|discard|borrar|elimina|suprim|l[oö]schen|excluir)\b/i.test(_userScenario);
-              const _ownTestData = /TP-TEST/i.test(tgt) || (typeof currentEntity !== 'undefined' && /TP-TEST/i.test(String(currentEntity || '')));
-              const _bare = tgt.replace(/[\u{1F5D1}\u{FE0F}\u2715\u2716\u00D7]/gu, ' ').replace(/\s+/g, ' ').trim();
-              const _destructive = /^(delete|delete all|remove|remove all|borrar|eliminar|suprimir|l[oö]schen|excluir|clear all|reset all|wipe|destroy|delete account|delete everything)$/i.test(_bare)
-                || /\b(delete all|remove all|clear all|wipe|delete account|delete everything)\b/i.test(_bare);
-              if (_destructive && !_wantsDeletion && !_ownTestData) {
-                outcome = `BLOCKED — refusing to click "${tgt}": it DESTROYS data in a real app and your scenario never asked for anything to be deleted. TestPilot only removes records it created itself (tagged TP-TEST). Pick a non-destructive action and continue. If deleting really is the thing under test, say so explicitly in the scenario.`;
-                status = 'retry'; needsReflection = true;
-                break;
-              }
-            }
+            if (action.at?.missing) { outcome = NOTHING_THERE; status = 'retry'; break; }
+            const stopped = await hardStop(action.target, { under: action.at, what: action.what });
+            if (stopped) { outcome = stopped; status = 'retry'; needsReflection = true; break; }
             // FILE-UPLOAD INTENT (G2): a native <input type="file"> renders as
             // "Choose File / No file chosen" (or "Subir/Examinar/Browse") — text
             // with NO matchable DOM label, so a text-based click never fires the
@@ -8890,14 +8839,12 @@ What is your first action?`,
                 }
               }
             }
-            // RE-HANDLE BLOCK (opt-in, cap set): block a COMMIT-intent click
-            // (accept/reject/save/assign/resolve/complete) on an ALREADY-handled
-            // entity. Opening/closing/navigating stays allowed so the agent can
-            // move OFF the handled card; only the wasted re-commit is stopped.
+            // The customer set a number of items, and this one seems done already.
             if (scopeLimit && currentEntity && committedItems.has(currentEntity) && committedItems.size < scopeLimit
-                && /aceptar|rechazar|guardar|confirmar|finalizar|resolver|completar|asignar|marcar|\bsave\b|\bassign\b|\bsubmit\b/i.test(String(action.target || ''))) {
-              outcome = `BLOCKED — "${currentEntity}" is ALREADY handled (${committedItems.size}/${scopeLimit} distinct done). Re-doing it does NOT count. Close this panel and open a DIFFERENT item whose name is NOT in: [${[...committedItems].join('; ')}].`;
-              status = 'retry'; needsReflection = true;
+                && /aceptar|rechazar|guardar|confirmar|finalizar|resolver|completar|asignar|marcar|\bsave\b|\bassign\b|\bsubmit\b/i.test(String(action.target || ''))
+                && firstTime('again:' + currentEntity)) {
+              outcome = `TESTPILOT NOTE, not clicked yet: "${currentEntity}" seems to be handled already (${committedItems.size} of ${scopeLimit} done: ${[...committedItems].join('; ')}). Doing it twice does not count twice. If you are on another item, or this one really needs one more step, click it again and it goes through.`;
+              status = 'retry';
               break;
             }
             const urlBefore = page.url();
@@ -8932,16 +8879,17 @@ What is your first action?`,
             // municipality run). Dismiss via Escape — which closes most modals/
             // panels/drawers — instead of hunting for a glyph that isn't there.
             const tgtRaw = (action.target || '').trim();
-            const isCloseIntent = /^[×✕✖xX]$/.test(tgtRaw) || /^(close|cerrar|cerrar ventana)$/i.test(tgtRaw);
+            // Clicked by its position: that X, there, and nothing else.
+            const isCloseIntent = !action.at && (/^[×✕✖xX]$/.test(tgtRaw) || /^(close|cerrar|cerrar ventana)$/i.test(tgtRaw));
             if (isCloseIntent) {
               const CK = '__close__';
               const cf = recentFailedClicks.get(CK);
               // Circuit-break repeated close attempts. Threshold is 3 (was 2)
               // because we now try THREE real strategies per attempt — give them
               // a chance before declaring the panel un-closable.
-              if (cf && cf.count >= 3 && (stepNum - cf.step) <= 12) {
-                outcome = `CLOSE BLOCKED — you've tried to close this panel ${cf.count}× (close button, Escape, and backdrop all failed). It may close ONLY by clicking a NAVIGATION TAB (e.g. "Tarjetas de trabajo", "Equipo Interno") or by opening the next record. STOP trying to close: click a nav tab or your next actual target now.`;
-                status = 'retry'; needsReflection = true;
+              if (cf && cf.count >= 3 && (stepNum - cf.step) <= 12 && firstTime('close:' + page.url())) {
+                outcome = `TESTPILOT NOTE, not tried again: closing this failed ${cf.count} times (its close button, Escape and a click beside it). If you see its X on the screenshot, click it with click_at. Some panels only go away when you open something else: then click your next target in the menu.`;
+                status = 'retry';
                 recentFailedClicks.set(CK, { step: stepNum, count: cf.count + 1 });
                 break;
               }
@@ -9028,16 +8976,15 @@ What is your first action?`,
               recentFailedClicks.set(CK, { step: stepNum, count: closed ? 0 : ((cf && (stepNum - cf.step) <= 12 ? cf.count : 0) + 1) });
               outcome = closed
                 ? `Dismissed the open panel (via ${how}).`
-                : 'Could not close this panel (tried its close button, Escape, and a backdrop click) — it likely closes only by clicking a NAV TAB or opening the next record. Do that instead of closing again.';
+                : 'Could not close this panel (tried its close button, Escape, and a click beside it). If you see its X on the screenshot, click it with click_at; otherwise go on through the menu.';
               status = 'pass';
               break;
             }
-            // Circuit-breaker: a target NOT FOUND repeatedly is not on this view
-            // — stop retrying it (mirrors the duplicate-fill guard).
+            // Not found by name again and again: point to the other way in.
             const clickKey = tgtRaw.toLowerCase().slice(0, 50);
-            const pf = recentFailedClicks.get(clickKey);
-            if (pf && pf.count >= 2 && (stepNum - pf.step) <= 12) {
-              outcome = `REPEATED CLICK BLOCKED — "${action.target}" was not found ${pf.count} times in the last few steps; it is not a clickable element on this view. STOP clicking it: pick a DIFFERENT visible button, or navigate to another section. Do not retry this exact target again.`;
+            const pf = action.at ? null : recentFailedClicks.get(clickKey);
+            if (pf && pf.count >= 2 && (stepNum - pf.step) <= 12 && firstTime('miss:' + clickKey)) {
+              outcome = `TESTPILOT NOTE, not tried again: I did not find "${action.target}" by its name ${pf.count} times. If you see it on the screenshot, click it with click_at. If you do not see it, it is somewhere else: scroll, open a menu, or go to another page.`;
               status = 'retry';
               needsReflection = true;
               break;
@@ -9058,7 +9005,16 @@ What is your first action?`,
             const lastCallBefore = diag.apiCalls[diag.apiCalls.length - 1];   // the list is capped, so its length proves nothing
             const tabsBefore = context.pages().length;
 
-            const clickResult = await clickButton(page, action.target);
+            let clickResult;
+            if (action.at) {
+              const k = await clickAt(page, action.at, { mayDelete: wantsDeletion });
+              if (k.deleting) {
+                outcome = `BLOCKED — refusing to click "${action.target}": it DESTROYS data in a real app (it tried to delete something, and that was stopped before it was sent). Go on with something else.`;
+                status = 'retry'; needsReflection = true;
+                break;
+              }
+              clickResult = { success: k.ok, reason: k.why };
+            } else clickResult = await clickButton(page, action.target);
             if (clickResult.success) {
               await page.waitForTimeout(1500);
               await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
@@ -9066,7 +9022,7 @@ What is your first action?`,
               const navigated = clickResult.navigated || !!newTab || page.url() !== urlBefore;
               outcome = navigated
                 ? `Clicked "${action.target}" → ${newTab ? 'it opened in a new tab, now on' : 'navigated to'} ${page.url()}`
-                : `Clicked "${action.target}"`;
+                : `Clicked "${action.target}"${action.at ? ` at ${action.at.x},${action.at.y}${action.at.disabled ? ' (it is switched off)' : ''}` : ''}`;
 
               // The click resolved but achieved nothing. The classic cause is a
               // <label> with no `for` sitting next to the real control — click
@@ -9076,11 +9032,11 @@ What is your first action?`,
               if (!navigated) {
                 const sigAfter = await domSignature();
                 if (sigBefore && sigAfter && sigBefore === sigAfter) {
-                  const tg = await clickToggleByName(page, action.target);
+                  const tg = action.at ? { ok: false, toggles: [] } : await clickToggleByName(page, action.target);
                   if (tg.ok && tg.now !== null && tg.was !== tg.now) {
                     outcome = `Clicked "${action.target}" but the page did not change — that text is a label, not the control. Toggled the ${tg.kind} belonging to that row instead → now ${tg.now ? 'CHECKED' : 'UNCHECKED'}`;
                   } else if (!tg.ok) {
-                    outcome += ` — but NOTHING on the page changed. Do not repeat this exact click.${describeToggles(tg.toggles)}`;
+                    outcome += ` — but NOTHING on the page changed.${action.at ? '' : ' If you see the real button on the screenshot, try it once with click_at.'}${describeToggles(tg.toggles)}`;
                     // Not a pass, unless it did something out of sight (a request, a new tab).
                     if (diag.apiCalls[diag.apiCalls.length - 1] === lastCallBefore && context.pages().length <= tabsBefore) status = 'retry';
                   }
@@ -9138,44 +9094,10 @@ What is your first action?`,
                 }, buttonsBefore);
 
                 if (modalInfo.hasModal) {
-                  // Only auto-click modals where the non-cancel button is
-                  // an UNAMBIGUOUSLY affirmative word. Previously we treated
-                  // "anything that isn't a cancel word" as confirm — that
-                  // misfires on multi-step flows like
-                  //   "Subir fotos ahora" / "Cancelar"
-                  // (the "Subir fotos" path opens ANOTHER step; auto-clicking
-                  // it advances the flow before the test agent realizes the
-                  // outcome it actually wanted).
-                  // Multi-step or ambiguous modals are left open so the
-                  // agent's next turn sees the modal in its screenshot and
-                  // decides what to click based on the test scenario.
-                  const CLEAR_CONFIRM = /^(ok|yes|si|sí|confirmar|confirm|aceptar|accept|guardar|save|enviar|send|submit|continuar|continue|proceed|borrar|delete|eliminar|remove|next|siguiente|finalizar|finalize|finish|complete|completar)$/i;
-                  const confirmText = (modalInfo.confirmText || '').trim();
-                  const isClearConfirm = CLEAR_CONFIRM.test(confirmText);
-
-                  if (isClearConfirm) {
-                    await clickButton(page, confirmText, { skipEscape: true });
-                    await page.waitForTimeout(2500);
-                    await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
-
-                    // Wait for modal/dialog to disappear from DOM
-                    for (let waitCount = 0; waitCount < 10; waitCount++) {
-                      const dialogStillVisible = await page.evaluate(() => {
-                        const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
-                        return [...dialogs].some(d => d.offsetParent !== null);
-                      }).catch(() => false);
-                      if (!dialogStillVisible) break;
-                      await page.waitForTimeout(500);
-                    }
-
-                    outcome += ` → Modal: "${confirmText}" / "${modalInfo.cancelText}" → Confirmed`;
-                    if (page.url() !== urlBefore) outcome += ` → now at ${page.url()}`;
-                  } else {
-                    // Ambiguous modal — agent's next turn handles it. The
-                    // outcome string tells the agent (via conversation
-                    // history) exactly what choices appeared.
-                    outcome += ` → Modal opened with options: "${confirmText}" / "${modalInfo.cancelText}" — pick one next turn based on what the scenario requires (this is often a multi-step flow; "${confirmText}" is NOT auto-confirm)`;
-                  }
+                  // The tester reads it and chooses. "Delete / Cancel" and
+                  // "Send / Cancel" used to be confirmed here by code, past
+                  // every stop for deleting and paying (until 2026-12-23).
+                  outcome += ` → Modal opened with options: "${(modalInfo.confirmText || '').trim()}" / "${modalInfo.cancelText}" — nothing is chosen yet: read it and pick one`;
                 }
               } catch {}
               } // end stayedOnSamePage check
@@ -9219,7 +9141,7 @@ What is your first action?`,
               // Nothing resolved by name/text/aria. Before giving up, try
               // toggle semantics — a checkbox or switch has no accessible name
               // of its own, so it is invisible to every strategy above.
-              const tg = await clickToggleByName(page, action.target);
+              const tg = action.at ? { ok: false, toggles: [] } : await clickToggleByName(page, action.target);
               if (tg.ok) {
                 outcome = `Toggled ${tg.kind} "${tg.name}" — now ${tg.now === null ? 'changed' : (tg.now ? 'CHECKED' : 'UNCHECKED')}${tg.was === tg.now && tg.now !== null ? ' (state did not change — it may be controlled by something else)' : ''}`;
                 status = tg.now === null || tg.was !== tg.now ? 'pass' : 'retry';
@@ -9227,7 +9149,7 @@ What is your first action?`,
               }
               outcome = clickResult.reason
                 ? `Could not click "${action.target}": ${clickResult.reason}`   // a named item that does not have this button
-                : `Could not find "${action.target}" on screen.` + describeToggles(tg.toggles);
+                : `Could not find "${action.target}" by its name. If you see it on the screenshot, click it with click_at.` + describeToggles(tg.toggles);
               status = 'retry';
               const k = tgtRaw.toLowerCase().slice(0, 50);
               const prev = recentFailedClicks.get(k);
@@ -9253,12 +9175,9 @@ What is your first action?`,
             // box used to be refused the refill it needed. A value already sent
             // with Enter (a to-do that now stands in the list) stays blocked.
             if (lastFillStep !== undefined && (stepNum - lastFillStep) <= 10
-              && (sentFills.has(fillKey) || (await boxHolds(page, fieldTarget, fieldValue)) === true)) {
-              outcome = `DUPLICATE FILL BLOCKED — you already filled "${fieldTarget}" with "${fieldValue}" at step ${lastFillStep} (${stepNum - lastFillStep} steps ago) and that fill succeeded. The field already has that value. Refilling it does NOT make the page update; the form is silent after a fill by design.
-
-Look at this turn's screenshot and the Buttons / Fields lists. Pick something else to interact with — another empty Field on this same form, an "Add / Añadir" button to start a new row, a "Save / Guardar" button to commit, or navigate to the next scenario step. Your next action MUST NOT be another fill of "${fieldTarget}".`;
+              && (sentFills.has(fillKey) || (await boxHolds(page, fieldTarget, fieldValue)) === true) && firstTime('fill:' + fillKey)) {
+              outcome = `TESTPILOT NOTE, not filled again: ${sentFills.has(fillKey) ? `"${fieldValue}" was already sent at step ${lastFillStep} and stands on the page` : `"${fieldTarget}" still holds "${fieldValue}" from step ${lastFillStep}`}. A form does not react until its button is pressed, so go on with the next box or the button. If you mean another box with the same name (a second row), click it with click_at and use type.`;
               status = 'retry';
-              needsReflection = true;
               break;
             }
 
@@ -9371,21 +9290,27 @@ Look at this turn's screenshot and the Buttons / Fields lists. Pick something el
                 outcome += ' (search filtering...)';
               }
             } else {
-              outcome = `Could not find field "${fieldTarget}"`;
+              outcome = `Could not find a box called "${fieldTarget}". If you see it on the screenshot, click it with click_at and then use type.`;
               status = 'retry';
             }
             break;
           }
 
+          // Types into the box that was just clicked by its position.
+          case 'type': {
+            usedSight = true;
+            const value = String(action.value ?? action.text ?? '');
+            const t = await typeHere(page, value, { allowPassword: !!credentials?.password && value === credentials.password });
+            outcome = t.said;
+            if (!t.ok) status = 'retry';
+            break;
+          }
+
           case 'select_dropdown': {
-            // RE-HANDLE BLOCK (opt-in, cap set): the assignment is a dropdown
-            // select, so a select on an ALREADY-handled card is a wasted
-            // re-commit. Block it and push the agent to a different item — this
-            // is what finally stops the "re-assign the first card" loop (the
-            // passive nudge alone didn't; the agent kept drifting back).
-            if (scopeLimit && currentEntity && committedItems.has(currentEntity) && committedItems.size < scopeLimit) {
-              outcome = `BLOCKED — "${currentEntity}" is ALREADY handled (${committedItems.size}/${scopeLimit} distinct done). Re-doing it does NOT count. Close this panel and open a DIFFERENT item whose name is NOT in: [${[...committedItems].join('; ')}].`;
-              status = 'retry'; needsReflection = true;
+            // The same note as for a click: this item seems done already.
+            if (scopeLimit && currentEntity && committedItems.has(currentEntity) && committedItems.size < scopeLimit && firstTime('choose:' + currentEntity)) {
+              outcome = `TESTPILOT NOTE, not chosen yet: "${currentEntity}" seems to be handled already (${committedItems.size} of ${scopeLimit} done: ${[...committedItems].join('; ')}). Doing it twice does not count twice. If you are on another item, choose it again and it goes through.`;
+              status = 'retry';
               break;
             }
             const dropResult = await selectFromDropdown(page, action.trigger, action.value);
@@ -9647,7 +9572,7 @@ Look at this turn's screenshot and the Buttons / Fields lists. Pick something el
             // style "add another list/card", which reuses the exact same
             // placeholder-derived field name every time) recreate the same
             // record repeatedly with zero pushback.
-            let anyFreshFill = false;
+            let anyFreshFill = false, sentBefore = false;
             const commitWanted = action.then_click || action.commit || action.click || '';
             for (const f of fills) {
               const fName = f.field || f.name || '';
@@ -9660,10 +9585,10 @@ Look at this turn's screenshot and the Buttons / Fields lists. Pick something el
               // it. A reopened "add a list/card" box is empty by design and must
               // not send the same record twice.
               const reopened = commitWanted && /\blist|lista|tablero|\bboard|tarjeta|\bcard|carril|swimlane|espacio de trabajo|workspace/i.test(`${commitWanted} ${fName}`);
-              if (lastFillStep !== undefined && (stepNum - lastFillStep) <= 10
-                && (reopened || (await boxHolds(page, fName, fValue)) === true)) {
-                results.push(`⏭ ${fName}="${fValue}" (DUPLICATE — already filled at step ${lastFillStep}, skipped)`);
-                continue;
+              if (lastFillStep !== undefined && (stepNum - lastFillStep) <= 10) {
+                // Still in the box: nothing to type, and the button is pressed as asked.
+                if (!reopened && (await boxHolds(page, fName, fValue)) === true) { results.push(`✓ ${fName}="${fValue}" (it still held that)`); continue; }
+                if (reopened && firstTime('form:' + fillKey)) { sentBefore = true; results.push(`⏭ ${fName}="${fValue}" (already sent at step ${lastFillStep})`); continue; }
               }
               let loc = await tryFill(fName, fValue);
               let neededRetry = false;
@@ -9690,12 +9615,21 @@ Look at this turn's screenshot and the Buttons / Fields lists. Pick something el
             // Optional commit click — accept any of these spellings
             let commitResult = '';
             const commitTarget = action.then_click || action.commit || action.click || '';
-            if (commitTarget && fills.length > 0 && !anyFreshFill) {
-              outcome = `DUPLICATE FILL BLOCKED — every field in this fill_form was already filled with that exact value in the last 10 steps (see Details) and that fill succeeded. Re-submitting identical data will not create a new record; a composer that reopens after commit (e.g. "add another list/card") is by design ready for a DIFFERENT value, not the same one again. Do NOT repeat this fill. Pick a genuinely different value, or move on to your next actual target.`;
-              status = 'retry'; needsReflection = true;
+            if (commitTarget && sentBefore && !anyFreshFill) {
+              outcome = `TESTPILOT NOTE, not sent: exactly this was sent a few steps ago. A box that opens empty again is waiting for the next, different one. Check on the page whether yours is there. If it really has to be sent twice, do it again and it goes through.`;
+              status = 'retry';
               break;
             }
-            if (commitTarget) {
+            // The button after a form goes through the same stops as any click
+            // (until 2026-12-23 it went past all of them).
+            const pay = commitTarget ? await stopsAtPayment(commitTarget) : { stop: false };
+            const stopped = commitTarget ? await hardStop(commitTarget) : '';
+            if (pay.stop) {
+              result.reachedPaymentStep = true;
+              commitResult = ` → I did not press "${commitTarget}": this is the payment/booking step, and the test stops before it. Reaching it is what was asked. Call done with what the page shows.`;
+            } else if (stopped) {
+              commitResult = ` → ${stopped}`;
+            } else if (commitTarget) {
               // Re-verify right before the click. Some apps (Meteor/Blaze
               // popups, debounced-re-render React forms) reactively redraw
               // the form shortly after fill and silently reset required
@@ -9728,7 +9662,7 @@ Look at this turn's screenshot and the Buttons / Fields lists. Pick something el
                 await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
                 commitResult = ` → clicked "${commitTarget}"${page.url() !== (cr.urlBefore || '') ? ` → ${page.url()}` : ''}`;
               } else {
-                commitResult = ` → commit "${commitTarget}" failed (button not found — try scroll_to first)`;
+                commitResult = ` → commit "${commitTarget}" failed: I did not find that button by its name. Scroll to it, and click it with click_at if you see it`;
               }
             }
             const okCount = results.filter(r => r.startsWith('✓')).length;
@@ -9882,6 +9816,9 @@ Look at this turn's screenshot and the Buttons / Fields lists. Pick something el
               const imgBuf = await fs.readFile(verifyScreenshot.startsWith('/') ? `.${verifyScreenshot}` : verifyScreenshot);
               const verifyImg = pngImageBlock(imgBuf);
               if (!verifyImg) throw new Error('verify screenshot unavailable or oversized');
+              let verifyText = String(await visiblePageText(page) || '');
+              if (credentials?.password) verifyText = verifyText.split(credentials.password).join('••••');
+              verifyText = verifyText.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').slice(0, 5000);
               const verifyResp = await withRetry(() => getClient(apiKey).messages.create({
                 // Verify is a single-image yes/no judgement — Haiku is plenty
                 // and ~5× cheaper than Sonnet for this hot-path call.
@@ -9895,15 +9832,17 @@ Look at this turn's screenshot and the Buttons / Fields lists. Pick something el
 
 CHECK: "${action.check}"
 
-SCOPE — IMPORTANT: This verify is part of a multi-step test session. The test agent has been creating and interacting with SPECIFIC records (named in the check above when relevant). The page often shows many pre-existing records that have nothing to do with this test — DON'T evaluate the page's global state. Evaluate ONLY the entity the check refers to. If the check says "verify job 'Trabajo para Laura' is Completado", look for THAT specific job and report its status — don't say BROKEN just because OTHER jobs are still En progreso. If the check doesn't name a specific entity but the test obviously concerns one, the relevant entity is the one most recently created/interacted with — check that one only. If you genuinely can't identify which entity to evaluate, that's UNCERTAIN.
+The screenshot shows only the top of the page. This is the text of the whole page, also what is further down:
+"""
+${verifyText}
+"""
 
-Look at the screenshot and answer with EXACTLY ONE of three statuses:
+${HOW_TO_JUDGE}
 
-- WORKS — there is POSITIVE visible evidence the check succeeded (the element/state/message is on screen)
-- BROKEN — there is POSITIVE visible evidence of failure (error message visible, action button clearly grayed out with disabled state, validation error rendered, etc.)
-- UNCERTAIN — you cannot tell from this screenshot alone (could be loading, content below the fold, multi-step flow not finished, viewport scrolled to wrong section, etc.)
-
-CRITICAL: Default to UNCERTAIN when in doubt. BROKEN requires you to SEE the broken state — not just the absence of confirmation. "I don't see X" is UNCERTAIN, not BROKEN. The downstream report turns BROKEN into a published bug; UNCERTAIN is informational only.
+Answer with one of three:
+- WORKS: the page shows that the check is true.
+- BROKEN: the page shows that it is not: an error, a wrong value, a wrong state. This is told to the owner as a problem.
+- UNCERTAIN: neither. "I do not see it" is UNCERTAIN.
 
 Also give "expected" and "actual" as SEPARATE fields (not folded into detail): "expected" is what the check claims should be true, in your own words; "actual" is literally what the screenshot shows, whether or not it matches. The report shows these as a side-by-side diff, so keep both short and concrete — no hedging in "actual", just what's on screen.
 
@@ -10063,7 +10002,7 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
             // became 12, with an Opus rescue, and the role ended "blocked").
             if (stepNum < 12 && scenario.length > 100 && earlyDoneNudges < 1 && !result.bugs.length && (giveUpish || !(action.summary || '').trim())) {
               earlyDoneNudges++;
-              outcome = 'Too early to give up — keep trying. Look at the visible buttons and fields in the feedback.';
+              outcome = 'TESTPILOT NOTE: that sounds like giving up early. Look at the screenshot once more: is there something a person would still try, for example by clicking it with click_at? If not, call done again and it is accepted.';
               status = 'retry';
               // Override the action so it doesn't break the loop
               action = { action: 'retry_hint', summary: action.summary };
@@ -10160,7 +10099,7 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
             })).catch(() => null);
             const wrong = landed && wrongItemLanding(action.target, { ...landed, url: nowUrl });
             if (wrong) {
-              outcome = `WRONG ITEM — you clicked "${wrong.expected}" but the page that opened is "${wrong.got}". Go back and click the item named exactly "${wrong.expected}" (check the name on the page before clicking). Do not continue with "${wrong.got}".`;
+              outcome = `WRONG ITEM? You clicked "${wrong.expected}" and the page that opened is called "${wrong.got}". Look at it: if it is another item, go back and take the right one. If it is the same thing under another name, go on.`;
               status = 'retry'; needsReflection = true;
             }
           }
@@ -10196,7 +10135,7 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
               const n = (stepCheckWrongs.get(key) || 0) + 1;
               stepCheckWrongs.set(key, n);
               if (n <= 2) {
-                outcome = `DID NOT WORK AS MEANT — after clicking "${String(action.target || '').slice(0, 80)}" the screen shows: ${stepCheck.saw || 'something other than what you meant'}. Look at the screen, then do the step again the right way (or go back first). Do not count this step as done.`;
+                outcome = `DID IT WORK? After clicking "${String(action.target || '').slice(0, 80)}" a second pair of eyes sees: ${stepCheck.saw || 'something other than what you meant'}. Look at the screen yourself. If the step did not do what you meant, find out why before you do it again; if it did, go on.`;
                 status = 'retry'; needsReflection = true;
               } else {
                 stepCheck.verdict = 'DISPUTED';
@@ -10214,7 +10153,7 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
       // wait_save/navigate are exempt (a scroll already at the bottom, or two
       // legitimately similar pages, shouldn't trip this).
       let frozenScreenRepeats = 0;
-      if (['click', 'fill', 'fill_form', 'select_dropdown'].includes(action.action)) {
+      if (['click', 'type', 'fill', 'fill_form', 'select_dropdown'].includes(action.action)) {
         try {
           const shotFile = path.join(SCREENSHOT_DIR, screenshot.split('/').pop());
           const shotHash = createHash('sha256').update(await fs.readFile(shotFile)).digest('hex');
@@ -10418,7 +10357,7 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
       // redacts any login credential value so it never reaches disk (M5).
       // Self-healing: a drifted step the live agent corrected becomes the new
       // known-good path.
-      if (isReplayableAction(action) && held) {
+      if (isReplayableAction(action) && held && !action.at) {
         const { _expect: _drop, ...clean } = action;
         const redacted = redactCreds(clean, credentials); // M5: never persist live creds
         const ident = stepIdentity(action, coreOutcome);
@@ -10439,7 +10378,7 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
         // can break loops cheaply; firing earlier means Sonnet burns fewer
         // turns before getting help.
         if (repeats >= 3) {
-          outcome += ` [STRONG HINT: You have tried "${sig}" ${repeats} times now. STOP repeating it — the app is clearly not responding to that action as you expect. Likely causes: (a) the element is disabled or covered by a modal you haven't dismissed, (b) the action requires a prerequisite step you skipped, (c) the app genuinely has a bug in this flow. Try a completely different approach now, OR call \`done\` with a summary noting that "${action.action} on ${action.target || action.field || action.url || action.trigger || '(target)'}" did not work after ${repeats} attempts. Opus is being called in to review your situation and give you a concrete next step — read its plan carefully and execute it next turn.]`;
+          outcome += ` [HINT: that is ${repeats} times "${sig}". If it did not bring you further, ask why: something on top of it, something still missing, not the real button (click_at reaches what you see), or the app really does not do it. A second look at your situation follows.]`;
           needsReflection = true;
         }
       }
@@ -10452,7 +10391,7 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
       // Never resets on reflection, so a failed Opus rescue doesn't buy a fresh
       // runway — the counter only resets when the screenshot actually changes.
       if (frozenScreenRepeats >= 3) {
-        outcome += ` [FROZEN SCREEN: The screenshot has been byte-for-byte IDENTICAL for your last ${frozenScreenRepeats} actions, even though you clicked/filled something each time. This is not "you repeated yourself" — it's proof the page produced ZERO visible response to your input. Likely causes: (a) the control you're targeting isn't the real one (a decorative duplicate, or covered by an invisible overlay), (b) this app's UI is not responding at all in this environment — a real possibility, not a mistake on your part, (c) a prerequisite step elsewhere is missing. Do NOT repeat this exact action again. If no other visible control accomplishes the goal, call \`done\` now and report this control as BLOCKED / unresponsive — do not mark the scenario complete.]`;
+        outcome += ` [HINT: the picture is exactly the same after your last ${frozenScreenRepeats} actions, so the page did not react to any of them. The real button may be another one, or something invisible covers it, or a step before it is missing. Click what you see with click_at, or take another way. If a person could not get further here either, call done and say at which button it stops. After 5 the test ends here.]`;
         needsReflection = true;
         // Two turns to self-correct on the hint (repeats 3, 4); at 5 the hint has
         // demonstrably failed (a plausible-looking button can outweigh even an
@@ -10501,7 +10440,7 @@ RESPOND ONLY JSON: {"confirmed":true,"actual":"the visible failure, plainly","de
         if (consecutiveScrolls === 2) {
           outcome += ` [HINT: 2 scrolls in a row. If you know the text/button you want, switch to {"action":"scroll_to","text":"<exact text>"} — one step instead of many.]`;
         } else if (consecutiveScrolls >= 4) {
-          outcome += ` [STRONG HINT: ${consecutiveScrolls} scrolls in a row. Stop bare-scrolling now. Either: (a) call {"action":"scroll_to","text":"<the entity or button name from your scenario>"} — e.g. scroll_to "Material 1" or scroll_to "Aceptar presupuesto"; or (b) navigate to a different view if this page doesn't contain what you need; or (c) call \`done\` with a partial summary. Opus is being called in to review and tell you what to do next.]`;
+          outcome += ` [HINT: ${consecutiveScrolls} scrolls in a row. If you have not found it, it may be on another page, in a menu, or under another name. A second look at your situation follows.]`;
           needsReflection = true;
         }
       } else {
@@ -10737,7 +10676,7 @@ Answer in EXACTLY this structure (be terse, <8 lines total):
 DONE SO FAR: [1 line — what has actually been saved/persisted so far against the scenario]
 CURRENT GOAL: [1 line — which scenario sub-task the agent should be on RIGHT NOW]
 WHY STUCK: [1-2 lines — specific reason the recent steps aren't working; if the agent has been re-filling the same field, name that explicitly]
-DO NEXT: [1 concrete action with exact parameters. NOT generic advice. Pick from what's actually visible on the screenshot. Examples: click "Añadir línea", click "Guardar presupuesto", scroll_to "Save", navigate /quotes/list. The action you specify MUST be a different action TYPE from the one that just got stuck — if fill was stuck, propose click/scroll_to/navigate, not another fill.]
+DO NEXT: [1 concrete action with exact parameters. NOT generic advice. Pick from what's actually visible on the screenshot. Examples: click "Añadir línea", click_at x=640 y=212 (pixels of the screenshot, for something you see that a click by name does not reach), scroll_to "Save", navigate /quotes/list. The action you specify MUST be a different action TYPE from the one that just got stuck — if fill was stuck, propose click/scroll_to/navigate, not another fill.]
 SKIP IF UNRECOVERABLE: [if the stuck step is genuinely impossible — e.g. button truly absent, app bug — name the scenario step to abandon and the next scenario step to attempt instead. Otherwise write "n/a".]`;
           // Opus 4.8 for the rescue call. Sonnet handles routine turns;
           // when Sonnet is stuck, a fresh Opus with full context, the live
@@ -10838,7 +10777,7 @@ Then the JSON action object on the next line.`;
     // done". The report names each one and why, then the run completes.
     const policyRefusals = [];
     for (const st of result.steps) {
-      const m = /^BLOCKED — refusing to click "([^"]*)": (it logs you OUT|it DESTROYS data)/.exec(st.outcome || '');
+      const m = /BLOCKED — refusing to click "([^"]*)": (it logs you OUT|it DESTROYS data|it creates an ACCOUNT)/.exec(st.outcome || '');
       if (!m) continue;
       st.policy = 'refused';
       if (!policyRefusals.some((r) => r.target === m[1])) {
@@ -10846,6 +10785,7 @@ Then the JSON action object on the next line.`;
           step: st.step, target: m[1],
           reason: m[2] === 'it logs you OUT'
             ? 'it would have logged TestPilot out before the scenario was finished'
+            : m[2] === 'it creates an ACCOUNT' ? 'it would have created an account the scenario never asked for'
             : 'it would have destroyed real data the scenario never asked to delete',
         });
       }
@@ -10923,7 +10863,7 @@ Then the JSON action object on the next line.`;
     // STEP-REPLAY: on a clean completion (reached `done`, 0 confirmed bugs),
     // save THIS run's successful replayable actions as the recipe for next time.
     // Best-effort — a capture failure never affects the result that's returned.
-    if (replayEnabled && shouldCaptureRun(result) && recipeSteps.length) {
+    if (replayEnabled && !usedSight && shouldCaptureRun(result) && recipeSteps.length) {
       const saved = await saveRecipe(appKnowledge.appId, scenario, recipeSteps, { steps_total: result.steps.length });
       if (saved) emitStep(testId, { type: 'info', message: `🧠 Saved a recipe (${recipeSteps.length} replayable step${recipeSteps.length === 1 ? '' : 's'}) — future runs of this task will replay it.` });
     }
@@ -10964,7 +10904,7 @@ Then the JSON action object on the next line.`;
 Steps: ${result.steps.map(s => `${s.status === 'pass' ? '✅' : '❌'} ${s.action}: ${s.outcome}`).join('\n')}
 
 CRITICAL CLASSIFICATION RULES (apply in order):
-1. TESTPILOT'S OWN GUARDRAILS → Outcomes containing "DUPLICATE FILL BLOCKED", "FIELD-FILL CAP REACHED", "🔁", "[HINT:", "[STRONG HINT:", "Reflection complete", "scroll cap", "stuck scrolling", or similar are TestPilot's INTERNAL safety mechanisms firing to prevent the agent from looping. They are TOOL BEHAVIOR, NOT app behavior. NEVER list them as "Root-cause bugs". If they're worth mentioning at all, they go under "Tool friction" (a new section). If the agent eventually worked around them and the test completed, omit them entirely — the system did its job.
+1. TESTPILOT'S OWN GUARDRAILS → Outcomes containing "TESTPILOT NOTE", "BLOCKED — refusing to click", "[HINT:", "WRONG ITEM?", "DID IT WORK?", or similar are TestPilot's INTERNAL safety mechanisms firing to prevent the agent from looping. They are TOOL BEHAVIOR, NOT app behavior. NEVER list them as "Root-cause bugs". If they're worth mentioning at all, they go under "Tool friction" (a new section). If the agent eventually worked around them and the test completed, omit them entirely — the system did its job.
 2. "Could not find / couldn't see / not visible" → TESTING TOOL LIMITATION, never an app bug.
 3. CASCADE FAILURES → Look at the failed-step sequence. If step B failed because step A failed (e.g. A=save materials broken → B=shopping-list-from-those-materials empty), B is NOT a separate bug. Pick the EARLIEST failed step as the root cause; all later failed steps that depend on it are "skipped — depends on root cause". The agent's reported bug count is often inflated by cascades — recount.
 4. INCOMPLETE AGENT INPUT → Before classifying any "wrong output" finding as an app bug (computed value is zero/empty/incorrect, record looks blank, action didn't take effect, missing downstream artifact), cross-check the agent's fill actions for the steps that produced that output. If the form/flow had multiple inputs but the agent only filled some of them — leaving numeric fields at default zero, leaving required text fields empty, leaving date or selection fields at placeholder values — the resulting record reflects the partial data the agent supplied, not an app defect. Generic check: does the bug claim depend on a value that requires the agent to have filled multiple coordinated fields? If yes, verify ALL those fields were filled with non-default values. When all of them were filled and the app still shows a wrong number, that IS an app bug: check the sums (subtotal, shipping, tax, total) yourself.
@@ -11072,13 +11012,12 @@ Output structure (exact sections, max 220 words total):
     if (process.env.TESTPILOT_RECHECK !== 'off') {
       const spent0 = runUsage.getStore()?.weighted || 0;
       const payStop = credentials?.paymentMode === 'stop-before-pay';
-      const wantsDeletion = /\b(delete|delet|remove|discard|borrar|elimina|suprim|l[oö]schen|excluir)\b/i.test(String(scenario || '').split('(Repeatable run:')[0]);
       const PAY_STOP = 'This is the payment step. Stop here: reaching it is what the customer wants. Finish now with what the page shows.';
       const settled = await settleRun({
         result,
         say: (message) => { lastStepAt = Date.now(); emitStep(testId, { type: 'info', message }); },
         investigate: (claim, onTry) => investigate({
-          browser, storageState: loginState, startUrl: appKnowledge.url, scenario, claim, onTry, stopBeforePay: payStop,
+          browser, storageState: loginState, startUrl: appKnowledge.url, scenario, claim, onTry, stopBeforePay: payStop, mayDelete: wantsDeletion,
           overBudget: () => freeSpendEurEstimate((runUsage.getStore()?.weighted || 0) - spent0) >= RECHECK_BUDGET_EUR,
           siteDown: () => checkSiteUp(context, appKnowledge.url).catch(() => null),
           // The same limits the first tester works under.
@@ -11086,7 +11025,10 @@ Output structure (exact sections, max 220 words total):
             const n = String(name || '');
             if (SWEEP_LOGOUT_RE.test(n)) return 'That would sign you out. Leave it alone.';
             if (!wantsDeletion && (SWEEP_DESTRUCTIVE_RE.test(n) || SWEEP_DESTRUCTIVE_GLYPH_RE.test(n))) return 'That could destroy real data. Leave it alone.';
-            if (/\b(sign ?up|create (an )?account|registrarse|crear cuenta)\b/i.test(n) || /^register$/i.test(n.trim())) return 'Do not create accounts.';
+            // The button that creates the account, not a link to look at the form
+            // and not "Sign up" for a newsletter.
+            if ((/\b(sign ?up|create (an |my |your |new )?account|registrarse|crear (una )?cuenta)\b/i.test(n) || /^register$/i.test(n.trim()))
+              && await p.locator('input[type="password"]:visible').count().catch(() => 1) > 0) return 'Do not create accounts.';
             const onPayUrl = (() => { try { return CHECKOUT_URL_HINT_RE.test(new URL(p.url()).pathname); } catch { return false; } })();
             if (payStop && onPayUrl && !SAFE_NONCOMMIT_CLICK_RE.test(n)) return PAY_STOP;
             const plainlyPay = /\b(pay now|place order|complete (purchase|order)|submit payment|confirm (order|payment|booking|reservation)|pagar|confirmar (pedido|pago|compra|reserva)|acquista|paga ora)\b/i.test(n);
@@ -11100,7 +11042,8 @@ Output structure (exact sections, max 220 words total):
           },
           ask: async (system, content) => {
             const r = await withRetry(() => getClient(apiKey).messages.create({
-              model: 'claude-sonnet-5', thinking: { type: 'disabled' }, max_tokens: 400, system, messages: [{ role: 'user', content }],
+              model: 'claude-sonnet-5', thinking: { type: 'disabled' }, max_tokens: 400, messages: [{ role: 'user', content }],
+              system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],   // the same on every turn of a try
             }), { label: 'recheck' });
             lastStepAt = Date.now();
             return (r.content || []).find((b) => b.type === 'text')?.text || '';
@@ -12649,13 +12592,16 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
           contentBefore = await settle(8000);
           if (!hasContent(contentBefore)) {
             report.items.push({
-              page: path, kind: 'page', label: path, verdict: 'crashed',
-              detail: 'This page is blank — the app stopped rendering here, so nothing on it could be checked. A reload did not bring it back.',
-              evidence: diag.console.length
-                ? String(diag.console[diag.console.length - 1]).split('\n')[0].slice(0, 220)
-                : '',
+              page: path, kind: 'page', label: path, verdict: 'checking', url, gate: '',
+              claim: {
+                verdict: 'crashed',
+                detail: 'This page is blank — the app stopped rendering here, so nothing on it could be checked. A reload did not bring it back.',
+                evidence: diag.console.length
+                  ? String(diag.console[diag.console.length - 1]).split('\n')[0].slice(0, 220)
+                  : '',
+              },
             });
-            emitSweep(sweepId, { type: 'fail', message: `  💥 ${path} — the app is blank here, even after a reload; skipping the rest of this page` });
+            emitSweep(sweepId, { type: 'step', message: `  👀 ${path} — this page looks blank; I will look at it again` });
             checked++;
             break;
           }
@@ -12797,9 +12743,12 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
           }
         }
 
-        report.items.push({ page: path, kind: item.kind, label: item.label, verdict, detail, evidence });
-        const icon = verdict === 'works' ? '✅' : verdict === 'broken' ? '❌' : verdict === 'no_effect' ? '⚠️' : '⏭';
-        emitSweep(sweepId, { type: verdict === 'broken' ? 'fail' : 'step', message: `  ${icon} [${item.kind}] "${item.label}" — ${verdict}` });
+        // No alarm yet: a suspicion is only noted here, and looked at below.
+        const suspect = ['broken', 'crashed', 'no_effect'].includes(verdict);
+        report.items.push(suspect
+          ? { page: path, kind: item.kind, label: item.label, verdict: 'checking', claim: { verdict, detail, evidence }, url, selector: item.selector, named: item.named, gate: gate || '' }
+          : { page: path, kind: item.kind, label: item.label, verdict, detail, evidence });
+        emitSweep(sweepId, { type: 'step', message: suspect ? `  👀 [${item.kind}] "${item.label}" — not sure yet, I will look at it again` : `  ${verdict === 'works' ? '✅' : '⏭'} [${item.kind}] "${item.label}" — ${verdict}` });
 
         // A blank app answers nothing: without this, one crash turned into a
         // cascade of "unreachable" verdicts against controls that were fine.
@@ -12835,6 +12784,56 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
     else if (checked >= MAX_TOTAL) coverage.stoppedBecause = `it reached its limit of ${MAX_TOTAL} controls per check`;
     else if (coverage.pagesInApp > MAX_PAGES) coverage.stoppedBecause = `it only opens the first ${MAX_PAGES} pages of an app`;
     report.coverage = coverage;
+
+    // Nothing is called dead or broken until the AI tester saw it too, on a
+    // freshly opened page, looking at the screen (lib/sweep-confirm.js).
+    const suspects = report.items.filter((i) => i.verdict === 'checking');
+    // The caller's own key when there is one; else ours, inside the monthly free budget.
+    const confirmKey = apiKey || (isFreeBudgetExceeded() ? '' : process.env.ANTHROPIC_SUPPORT_KEY || '');
+    if (suspects.length && confirmKey) {
+      const usage = { weighted: 0 }, startedAt = Date.now();
+      const storageState = await context.storageState({ indexedDB: true }).catch(() => undefined);
+      const total = await runUsage.run(usage, () => confirmAll(suspects, {
+        onStart: (n, of, i) => emitSweep(sweepId, { type: 'step', message: `🔎 Looking again with fresh eyes (${n} of ${of}): "${i.label}" on ${i.page}` }),
+        check: async (i) => {
+          // What the owner allowed once is not repeated when a repeat could do harm.
+          if (i.gate === 'destructive' || PAYMENT_COMMIT_RE.test(i.label)) return { outcome: 'unsure', why: '', note: 'not pressed again: it could delete or pay' };
+          return confirmOne({
+            browser, url: i.url, item: i, claim: i.claim.detail, contextOptions: storageState ? { storageState } : {},
+            prepare: async (p) => { if (!storageState && credentials?.indexedDB?.length) await p.addInitScript(indexedDBRestoreData, credentials.indexedDB); },
+            opened: refuseCookies,
+            overBudget: () => freeSpendEurEstimate(usage.weighted) >= SWEEP_CONFIRM_BUDGET_EUR || Date.now() - startedAt > 12 * 60_000,
+            // Only the control in question may do something for real.
+            refuse: async (name) => {
+              const why = sweepGateReason(name);
+              const n = String(name || '').trim().toLowerCase();
+              if (!why || (i.gate && why !== 'destructive' && (n === i.label.trim().toLowerCase() || (i.named === false && why === 'unnamed')))) return '';
+              if (why === 'unnamed' && i.named === false) return '';
+              return why === 'session' ? 'That would sign you out. Leave it alone.' : 'That could do something for real in the app. Leave it alone.';
+            },
+            ask: async (system, content) => {
+              const r = await withRetry(() => getClient(confirmKey).messages.create({
+                model: 'claude-sonnet-5', thinking: { type: 'disabled' }, max_tokens: 300, messages: [{ role: 'user', content }],
+                system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+              }), { label: 'sweep-confirm' });
+              return (r.content || []).find((b) => b.type === 'text')?.text || '';
+            },
+            shot: async (buf) => {
+              if (!buf) return null;
+              const f = `${sweepId}-look-${randomUUID().slice(0, 8)}.jpg`;
+              await fs.writeFile(path.join(SCREENSHOT_DIR, f), buf);
+              return `/screenshots/${f}`;
+            },
+          });
+        },
+      }));
+      report.confirmCostEur = Number(freeSpendEurEstimate(usage.weighted).toFixed(3));
+      console.log(`[cost] everything ${sweepId}: €${report.confirmCostEur} for ${total} second looks in ${Math.round((Date.now() - startedAt) / 1000)}s`);
+      for (const i of suspects) {
+        const bad = ['broken', 'crashed', 'no_effect'].includes(i.verdict);
+        emitSweep(sweepId, { type: bad ? 'fail' : 'step', message: `  ${bad ? '❌' : i.verdict === 'works' ? '✅' : '⏭'} "${i.label}" — ${bad ? 'confirmed: ' + (i.seen || i.detail) : i.verdict === 'works' ? 'it works' : 'not confirmed, so no alarm'}` });
+      }
+    }
     report.status = 'completed';
   } catch (e) {
     report.status = 'error';
@@ -12842,6 +12841,8 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
     emitSweep(sweepId, { type: 'fail', message: `Sweep error: ${e.message}` });
   } finally {
     report.completedAt = new Date().toISOString();
+    // Suspected and never looked at again (no key, budget, an error): no alarm.
+    for (const i of report.items) if (i.verdict === 'checking') notConfirmed(i);
     report.counts = report.items.reduce((a, i) => { a[i.verdict] = (a[i.verdict] || 0) + 1; return a; }, {});
 
     // A flaky backend that 500s for ten seconds used to be reported as eight
@@ -12884,7 +12885,7 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
       message: (report.coverage && report.coverage.pagesChecked < report.coverage.pagesInApp
           ? `Checked ${report.coverage.controlsChecked} controls on ${report.coverage.pagesChecked} of your app's ${report.coverage.pagesInApp} pages — this is NOT the whole app, because ${report.coverage.stoppedBecause}. `
           : `Checked ${(report.coverage || {}).controlsChecked || 0} controls across all ${(report.coverage || {}).pagesInApp || 0} pages. `)
-        + `Result: ${report.counts.works || 0} working · ${report.counts.crashed || 0} crashed · ${report.counts.broken || 0} broken · ${report.counts.no_effect || 0} suspicious · ${report.counts.skipped || 0} skipped`
+        + `Result: ${report.counts.works || 0} working · ${report.counts.crashed || 0} crashed · ${report.counts.broken || 0} broken · ${report.counts.no_effect || 0} do nothing · ${report.counts.unconfirmed || 0} not sure · ${report.counts.skipped || 0} skipped`
         + (report.defects && report.defects.length
           ? ` — ${report.defects.length} distinct problem${report.defects.length === 1 ? '' : 's'}${report.defects.some((d) => d.appWide) ? ' (some app-wide, not caused by one control)' : ''}`
           : ''),
@@ -12926,9 +12927,10 @@ app.post('/api/sweep', async (req, res) => {
     return res.status(429).json({ error: 'A check is already running on your account — wait for it to finish.', code: 'SWEEP_IN_PROGRESS' });
   }
 
-  // A login is the ONLY part of a sweep that costs model tokens. A public app
-  // costs nothing, so it needs neither a key nor an allowance — charging for
-  // it would be inventing a cost that doesn't exist.
+  // Two parts of a sweep cost model tokens: signing in, and looking again at each
+  // suspected button before it is reported (lib/sweep-confirm.js). The second is
+  // on the caller's key when they gave one, else on ours, capped per check
+  // (SWEEP_CONFIRM_BUDGET_EUR). So a public app still needs no key.
   const needsLogin = !!email && !ss.sessionState;
   let freeSweep = false;
   if (needsLogin) {

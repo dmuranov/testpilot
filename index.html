@@ -4117,6 +4117,8 @@ function renderSweep() {
     : v === 'broken' ? '<span style="color:var(--red);font-weight:700">❌ broken</span>'
     : v === 'no_effect' ? '<span style="color:#f97316">⚠️ nothing happened</span>'
     : v === 'skipped' ? '<span style="color:var(--text-muted)">⏭ skipped</span>'
+    : v === 'checking' ? '<span style="color:var(--text-muted)">👀 looking again</span>'
+    : v === 'unconfirmed' ? '<span style="color:var(--text-muted)">❔ not sure</span>'
     : '<span style="color:var(--text-muted)">— unreachable</span>';
 
   // Default "No login required" from what learn found: an app learned behind
@@ -4201,7 +4203,8 @@ function renderSweep() {
       <div class="stat-card"><div class="stat-value" style="color:var(--green)">${counts.works || 0}</div><div class="stat-label">Working</div></div>
       ${counts.crashed ? `<div class="stat-card" title="The page stopped rendering entirely — a visitor would see a blank screen."><div class="stat-value" style="color:var(--red)">${counts.crashed}</div><div class="stat-label">Crashed</div></div>` : ''}
       <div class="stat-card"><div class="stat-value" style="color:var(--red)">${counts.broken || 0}</div><div class="stat-label">Broken</div></div>
-      <div class="stat-card" title="Clicked twice and nothing changed. Often fine — a link to the page you are already on looks identical."><div class="stat-value" style="color:#f97316">${counts.no_effect || 0}</div><div class="stat-label">Nothing Happened</div></div>
+      <div class="stat-card" title="Clicked, and tried again on a fresh page by the AI tester: nothing happened."><div class="stat-value" style="color:#f97316">${counts.no_effect || 0}</div><div class="stat-label">Nothing Happened</div></div>
+      ${counts.unconfirmed ? `<div class="stat-card" title="Something looked off, but a second look could not confirm a problem. No alarm."><div class="stat-value" style="color:var(--text-muted)">${counts.unconfirmed}</div><div class="stat-label">Not Sure</div></div>` : ''}
       ${counts.skipped ? `<div class="stat-card"><div class="stat-value" style="color:var(--text-muted)">${counts.skipped}</div><div class="stat-label">Skipped</div></div>` : ''}
     </div>
     <div class="card" style="margin-top:14px">
@@ -4217,7 +4220,7 @@ function renderSweep() {
           <td style="padding:7px 8px;color:var(--text-muted)">${i.kind}</td>
           <td style="padding:7px 8px;color:var(--text-muted);font-family:monospace;font-size:11px">${escapeHtml(i.page)}</td>
           <td style="padding:7px 8px;white-space:nowrap">${badge(i.verdict)}</td>
-          <td style="padding:7px 8px;color:#999">${escapeHtml(i.detail || '')}${i.evidence ? `<div style="margin-top:5px;font-family:'DM Mono',monospace;font-size:11px;color:#777;word-break:break-word">${escapeHtml(i.evidence)}</div>` : ''}</td>
+          <td style="padding:7px 8px;color:#999">${escapeHtml(i.seen || i.detail || '')}${i.evidence ? `<div style="margin-top:5px;font-family:'DM Mono',monospace;font-size:11px;color:#777;word-break:break-word">${escapeHtml(i.evidence)}</div>` : ''}</td>
         </tr>`).join('')}
         </tbody>
       </table>
@@ -7311,7 +7314,7 @@ function downloadSweepReport() {
   const items = s.items || [];
   const counts = items.reduce((a, i) => { a[i.verdict] = (a[i.verdict] || 0) + 1; return a; }, {});
   const statusColor = (counts.broken || 0) > 0 || (counts.crashed || 0) > 0 ? '#dc2626' : '#16a34a';
-  const badgeLabel = { works: '✅ works', broken: '❌ broken', crashed: '❌ crashed', no_effect: '⚠️ nothing happened', skipped: '⏭ skipped', unreachable: '⏭ unreachable' };
+  const badgeLabel = { works: '✅ works', broken: '❌ broken', crashed: '❌ crashed', no_effect: '⚠️ nothing happened', skipped: '⏭ skipped', unreachable: '⏭ unreachable', unconfirmed: '❔ not sure' };
 
   const defectsHtml = (s.defects || []).map((d, i) => `
     <div class="vuln-card">
@@ -7327,7 +7330,7 @@ function downloadSweepReport() {
     <td class="step-num">${escapeHtml(i.kind || '')}</td>
     <td class="step-action">${escapeHtml(i.label || '')}<br><span class="step-meta">${escapeHtml(i.page || '')}</span></td>
     <td class="step-status" style="width:auto;white-space:nowrap">${badgeLabel[i.verdict] || i.verdict}</td>
-    <td class="step-outcome">${escapeHtml(i.detail || '')}${i.evidence ? `<br><span class="step-meta">${escapeHtml(i.evidence)}</span>` : ''}</td>
+    <td class="step-outcome">${escapeHtml(i.seen || i.detail || '')}${i.evidence ? `<br><span class="step-meta">${escapeHtml(i.evidence)}</span>` : ''}</td>
   </tr>`).join('');
 
   const html = `<!DOCTYPE html>
@@ -7401,7 +7404,7 @@ function downloadSweepReport() {
   <div class="stat green"><div class="stat-num">${counts.works || 0}</div><div class="stat-label">Working</div></div>
   <div class="stat red"><div class="stat-num">${(counts.broken || 0) + (counts.crashed || 0)}</div><div class="stat-label">Broken</div></div>
   <div class="stat yellow"><div class="stat-num">${counts.no_effect || 0}</div><div class="stat-label">Nothing Happened</div></div>
-  <div class="stat"><div class="stat-num">${(counts.skipped || 0) + (counts.unreachable || 0)}</div><div class="stat-label">Skipped</div></div>
+  <div class="stat"><div class="stat-num">${(counts.skipped || 0) + (counts.unreachable || 0) + (counts.unconfirmed || 0)}</div><div class="stat-label">Skipped or not sure</div></div>
 </div>
 
 ${s.coverage ? `<div class="summary-box">${s.coverage.pagesChecked < s.coverage.pagesInApp
