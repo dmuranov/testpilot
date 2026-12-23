@@ -17,7 +17,7 @@ import { appFolder, inFolder, makeRoamer, sendsFormInPage, refuseCookies, CONSEN
 import { withinReachInPage, pageStateInPage, boxHolds, confirmTyped, wantsEnterInPage, goingInCircles, followNewTab, byHint } from './lib/page-truth.js';
 import { wrongTotal } from './lib/cart-math.js';
 import { isBookingEntry } from './lib/booking-entry.js';
-import { lookInPage, chosenInPage, watchEscape, tryFresh } from './lib/sweep-look.js';
+import { lookInPage, chosenInPage, watchEscape, tryFresh, openFresh, uncover, stillThere } from './lib/sweep-look.js';
 import { confirmOne, confirmAll, notConfirmed } from './lib/sweep-confirm.js';
 import { HOW_TO_WORK, HOW_TO_JUDGE } from './lib/tester-guide.js';
 import { lookAt, clickAt, typeHere, removesBySight, NOTHING_THERE } from './lib/by-sight.js';
@@ -12492,8 +12492,8 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
         ? base.origin + base.pathname + (path.startsWith('/') ? path.slice(1) : path)
         : base.origin + path;
       emitSweep(sweepId, { type: 'info', message: `— ${path}` });
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
-      await page.waitForTimeout(1200);
+      await openFresh(page, url);
+      let touched = false;   // has a click changed this page since it was opened?
 
       let inventory = [];
       try { inventory = await page.evaluate(SWEEP_INVENTORY) || []; } catch {}
@@ -12577,6 +12577,18 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
           emitSweep(sweepId, { type: 'info', message: `  ✔ "${item.label}" — approved (${source})` });
         }
 
+        // Whatever an earlier click left lying over this control is cleared first.
+        if (touched && await uncover(page, url, item) === 'reloaded') { touched = false; await settle(5000); }
+        // Still the control from the list? If the page shows other content now, what
+        // stands in its place is checked under its own name, or it is said to be gone.
+        const there = item.kind === 'select' ? 'same' : await stillThere(page, item);
+        if (there === 'gone' || (there.now && sweepGateReason(there.now))) {
+          report.items.push({ page: path, kind: item.kind, label: item.label, verdict: 'unreachable', detail: 'Not checked. It was gone when I came back to the page: this page shows other content each time, or an earlier click removed it' });
+          emitSweep(sweepId, { type: 'skip', message: `  ⏭ "${item.label}" — no longer on the page, not checked` });
+          checked++;
+          continue;
+        }
+        if (there.now) item.label = there.now;
         const before = await domSig(item.kind === 'select');
         let contentBefore = await pageContent();
         // If the app is already dead when this control comes up, nothing
@@ -12657,7 +12669,16 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
           await page.waitForTimeout(2500);
           blank = wentBlank(contentBefore, await pageContent());
         }
-        if (!acted) {
+        // Not clickable on a page that earlier clicks changed: once more on a fresh one.
+        const again = !acted && touched && item.kind !== 'select' ? await tryFresh(page, url, item) : '';
+        touched = true;
+        if (again === 'works') {
+          verdict = 'works';
+          detail = 'Page updated';
+        } else if (again === 'dead') {
+          verdict = 'no_effect';
+          detail = 'Clicked on a freshly opened page: nothing on the page changed.';
+        } else if (!acted) {
           verdict = 'unreachable';
           detail = 'TestPilot could not click it (it may be covered, disabled or renamed)';
         } else if (blank) {
@@ -12885,7 +12906,7 @@ async function runSweep(sweepId, appKnowledge, credentials, { ownerEmail = '', a
       message: (report.coverage && report.coverage.pagesChecked < report.coverage.pagesInApp
           ? `Checked ${report.coverage.controlsChecked} controls on ${report.coverage.pagesChecked} of your app's ${report.coverage.pagesInApp} pages — this is NOT the whole app, because ${report.coverage.stoppedBecause}. `
           : `Checked ${(report.coverage || {}).controlsChecked || 0} controls across all ${(report.coverage || {}).pagesInApp || 0} pages. `)
-        + `Result: ${report.counts.works || 0} working · ${report.counts.crashed || 0} crashed · ${report.counts.broken || 0} broken · ${report.counts.no_effect || 0} do nothing · ${report.counts.unconfirmed || 0} not sure · ${report.counts.skipped || 0} skipped`
+        + `Result: ${report.counts.works || 0} working · ${report.counts.crashed || 0} crashed · ${report.counts.broken || 0} broken · ${report.counts.no_effect || 0} do nothing · ${report.counts.unconfirmed || 0} not sure · ${report.counts.unreachable || 0} not checked · ${report.counts.skipped || 0} skipped`
         + (report.defects && report.defects.length
           ? ` — ${report.defects.length} distinct problem${report.defects.length === 1 ? '' : 's'}${report.defects.some((d) => d.appWide) ? ' (some app-wide, not caused by one control)' : ''}`
           : ''),

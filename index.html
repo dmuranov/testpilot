@@ -4204,6 +4204,7 @@ function renderSweep() {
       ${counts.crashed ? `<div class="stat-card" title="The page stopped rendering entirely — a visitor would see a blank screen."><div class="stat-value" style="color:var(--red)">${counts.crashed}</div><div class="stat-label">Crashed</div></div>` : ''}
       <div class="stat-card"><div class="stat-value" style="color:var(--red)">${counts.broken || 0}</div><div class="stat-label">Broken</div></div>
       <div class="stat-card" title="Clicked, and tried again on a fresh page by the AI tester: nothing happened."><div class="stat-value" style="color:#f97316">${counts.no_effect || 0}</div><div class="stat-label">Nothing Happened</div></div>
+      ${counts.unreachable ? `<div class="stat-card" title="TestPilot could not click these, so they were not checked."><div class="stat-value" style="color:#f59e0b">${counts.unreachable}</div><div class="stat-label">Not Checked</div></div>` : ''}
       ${counts.unconfirmed ? `<div class="stat-card" title="Something looked off, but a second look could not confirm a problem. No alarm."><div class="stat-value" style="color:var(--text-muted)">${counts.unconfirmed}</div><div class="stat-label">Not Sure</div></div>` : ''}
       ${counts.skipped ? `<div class="stat-card"><div class="stat-value" style="color:var(--text-muted)">${counts.skipped}</div><div class="stat-label">Skipped</div></div>` : ''}
     </div>
