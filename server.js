@@ -13,6 +13,7 @@ import { pickNativeSelect } from './lib/native-select.js';
 import { stepCheckPrompt, parseStepCheck, wantsStepCheck, goalCheckPrompt, parseGoalCheck, goalShots } from './lib/ai-judge.js';
 import { investigate, newLines, settleRun } from './lib/recheck.js';
 import { checkSiteUp, looksDown } from './lib/site-down.js';
+import { appFolder, inFolder, makeRoamer, sendsFormInPage, refuseCookies, CONSENT_LABEL } from './lib/crawl-rules.js';
 import { withinReachInPage, pageStateInPage, boxHolds, confirmTyped, wantsEnterInPage, goingInCircles } from './lib/page-truth.js';
 import { wrongTotal } from './lib/cart-math.js';
 import { loadRecipe, saveRecipe, shouldCaptureRun, isReplayableAction, replayStepHeld, stepIdentity, recipeKey, EMAIL_TOKEN, PASSWORD_TOKEN } from './routes/recipes.js';
@@ -20,7 +21,7 @@ import { assertPublicUrl } from './routes/ssrf.js';
 import { alertOnboardingIssue, watchOnboarding, onOnboardingFailure, isInternal as isInternalEmail } from './lib/onboarding-alert.js';
 import { RUN_MODE, isInternalAddress } from './lib/local-run.js';
 import { matchesText } from './lib/text-match.js';
-import { quickRead, looksLikeFlow, understandPrompt, parseUnderstanding, appDigest, scenarioPrompt, parseScenario, makeLimiter } from './lib/chat-understand.js';
+import { quickRead, looksLikeFlow, keepOwnWords,understandPrompt, parseUnderstanding, appDigest, scenarioPrompt, parseScenario, makeLimiter } from './lib/chat-understand.js';
 import { userScenarioWords, FREE_RUN_WORD_LIMIT } from './lib/scenario-words.js';
 import { sendResend, canSend } from './lib/resend.js';
 import { createFreeRunAllowance } from './lib/free-runs.js';
@@ -2734,30 +2735,10 @@ async function takeScreenshot(page, prefix, fullPage = false) {
 // of Phase 2 (and after page nav) to clear them out.
 // ═══════════════════════════════════════════════════════════════
 async function dismissOverlays(page) {
-  // Cookie banner: try the most common consent buttons. "Essential only"
-  // is the privacy-friendly choice and avoids loading extra trackers that
-  // would slow the crawler.
-  const cookieSelectors = [
-    'button:has-text("Essential only")',
-    'button:has-text("Solo esenciales")',
-    'button:has-text("Reject all")',
-    'button:has-text("Accept all")',
-    'button:has-text("Aceptar todas")',
-    'button:has-text("Accept")',
-    'button:has-text("OK")',
-    'button[aria-label*="cookie" i]',
-    '[id*="cookie"] button',
-  ];
-  for (const sel of cookieSelectors) {
-    try {
-      const btn = page.locator(sel).first();
-      if (await btn.isVisible({ timeout: 500 })) {
-        await btn.click({ timeout: 2000 }).catch(() => {});
-        await page.waitForTimeout(400);
-        break;
-      }
-    } catch {}
-  }
+  // Cookie banner: optional cookies are refused, never accepted
+  // (lib/crawl-rules.js). The old list matched part of a label anywhere on
+  // the page, so "OK" also clicked "Book now".
+  await refuseCookies(page, { mayHide: true });
 
   // Chat widget: if a panel is open, close it. We never want to click
   // "Open chat" — that's just a launcher, not a real app feature.
@@ -5494,10 +5475,15 @@ async function crawlApp(appId, url, credentials, description, apiKey, onProgress
     //   • Soft cap hit but novelty rate is high → extend up to hard cap
     //   • Soft cap hit at borderline novelty → ask Claude once to decide
     //   • Hard cap → unconditional stop (safety ceiling)
-    const SOFT_CAP_MS = 8 * 60 * 1000;
-    const HARD_CAP_MS = 15 * 60 * 1000;
-    const STALL_WINDOW_MS = 90 * 1000;
-    const MIN_RUN_MS = 3 * 60 * 1000;
+    // Five minutes in all (was 8 to 15): enough to know the app, and the test
+    // itself looks at every page it needs.
+    const SOFT_CAP_MS = 4 * 60 * 1000;
+    const HARD_CAP_MS = 5 * 60 * 1000;
+    const STALL_WINDOW_MS = 60 * 1000;
+    const MIN_RUN_MS = 2 * 60 * 1000;
+    // Stay with the app that was pasted, not the whole site around it.
+    const folder = appFolder(url, page.url());
+    const mayOpen = makeRoamer(folder);
     const crawlStartTime = Date.now();
     const crawledPaths = new Set();
     const triedActions = new Set();
@@ -5703,6 +5689,12 @@ App description: ${appKnowledge.description || '(none)'}`;
       triedActions.add(key);
 
       try {
+        // Looking around sends nothing: no contact form, order or sign-up.
+        if (CONSENT_LABEL.test(label.trim())) return null;
+        if (!frame && await page.evaluate(sendsFormInPage, label).catch(() => false)) {
+          onProgress?.({ phase: 'crawl', message: `    "${label}" sends a form, so I only take note of it` });
+          return null;
+        }
         const urlBefore = page.url();
         // Measure DOM size in the owning frame for in-frame controls, so a
         // change inside the iframe is actually observed (the main-frame body
@@ -5739,6 +5731,12 @@ App description: ${appKnowledge.description || '(none)'}`;
         if (urlAfter !== urlBefore) {
           appKnowledge.interactions[key] = { result: 'navigated', from: fromPath, to: pathAfter, label, frame };
           learnButtonBehavior(label, 'navigated');
+          // Another website, or too far outside the app: known, not explored.
+          if (new URL(urlAfter).origin !== baseUrl) {
+            await page.goto(urlBefore, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+            return { type: 'outside' };
+          }
+          if (!mayOpen(pathAfter)) return { type: 'outside' };
           return { type: 'navigated', path: pathAfter };
         }
 
@@ -6031,7 +6029,7 @@ App description: ${appKnowledge.description || '(none)'}`;
 
         try {
           if (item.type === 'link') {
-            if (crawledPaths.has(routeKey(item.href))) continue;
+            if (crawledPaths.has(routeKey(item.href)) || !mayOpen(routeKey(item.href))) continue;
             onProgress?.({ phase: 'crawl', message: `${indent}  🔗 ${item.text}` });
             currentCrawlPath = routeKey(toAbsolute(item.href)); // before navigating — see initial-goto comment
             await page.goto(toAbsolute(item.href), { waitUntil: 'networkidle', timeout: 15000 }).catch(() => {});
@@ -6119,6 +6117,7 @@ App description: ${appKnowledge.description || '(none)'}`;
     }
 
     // ── START CRAWL ────────────────────────────────────────────
+    await dismissOverlays(page);
     // Phase 1: Visit ALL nav sections first (depth 0)
     onProgress?.({ phase: 'crawl', message: '📍 Phase 1: Mapping all navigation sections...' });
 
@@ -6328,10 +6327,13 @@ App description: ${appKnowledge.description || '(none)'}`;
     //     synthetic path (since the URL won't change)
     //   - frameLink: click the link inside its <iframe> via a FrameLocator
     let navIndex = 0;
-    for (const [key, info] of navSections) {
+    // The app's own pages first; pages around it only while there is room.
+    const ownFirst = [...navSections].sort(([, a], [, b]) => (b.kind !== 'href' || inFolder(routeKey(b.href), folder)) - (a.kind !== 'href' || inFolder(routeKey(a.href), folder)));
+    for (const [key, info] of ownFirst) {
       await evaluateBudget();
       if (isCrawlExpired()) break;
       navIndex++;
+      if (info.kind === 'href' && !mayOpen(routeKey(info.href))) continue;
       const text = info.text;
       const target = info.kind === 'href' ? info.href : `(click) ${text}`;
       const elapsed = Math.round((Date.now() - crawlStartTime) / 1000);
@@ -8485,6 +8487,7 @@ What is your first action?`,
     const conversation = [{ role: 'user', content: systemContent }];
     let stepNum = 0;
     if (credentials?.email || credentials?.sessionState) loginState = await context.storageState({ indexedDB: true }).catch(() => null);
+    await refuseCookies(page);   // before the test starts, so nobody has to press "Allow all"
     let siteDownReason = '';
     const upChecks = { count: 0, httpSeen: 0 };
     let lastPageText = await visiblePageText(page);
@@ -11517,9 +11520,21 @@ app.post('/api/learn', watchOnboarding('crawl', (req) => ({ email: onboardingEma
     let crawlTimer, crawlTimedOut = false;
     const crawlLimit = new Promise((_, reject) => { crawlTimer = setTimeout(() => { crawlTimedOut = true; const err = new Error('Looking around your app took too long (over 17 minutes) and I stopped. This is on our side. Press Try again; if it happens twice, we will look at it.'); err.category = 'tool_limitation'; reject(err); }, 17 * 60_000); });
     try {
-      await Promise.race([crawlApp(appId, crawlStart, { email, password, sessionState: learnSessionState }, description, effectiveApiKey, (progress) => {
-        if (!crawlTimedOut) res.write(`data: ${JSON.stringify(progress)}\n\n`);
-      }, ownerEmail, { explicitScheme: norm.explicitScheme, offerOnRejection: req.body?.liveOffers === true }, norm.normalized), crawlLimit]);
+      // What the look costs is counted like a run's cost and kept with the app.
+      const lookUsage = { weighted: 0 }, lookStarted = Date.now();
+      try {
+        await Promise.race([runUsage.run(lookUsage, () => crawlApp(appId, crawlStart, { email, password, sessionState: learnSessionState }, description, effectiveApiKey, (progress) => {
+          if (!crawlTimedOut) res.write(`data: ${JSON.stringify(progress)}\n\n`);
+        }, ownerEmail, { explicitScheme: norm.explicitScheme, offerOnRejection: req.body?.liveOffers === true }, norm.normalized)), crawlLimit]);
+      } finally {
+        const eur = Number(freeSpendEurEstimate(lookUsage.weighted).toFixed(3)), sec = Math.round((Date.now() - lookStarted) / 1000);
+        console.log(`[cost] look ${appId}: €${eur} in ${sec}s`);
+        const seen = platformMaps.get(appId);
+        if (seen) {
+          seen.lookCostEur = eur; seen.lookSeconds = sec;
+          await fs.writeFile(path.join(MAPS_DIR, `${appId}.json`), JSON.stringify(seen, null, 2)).catch(() => {});
+        }
+      }
     } finally { clearTimeout(crawlTimer); }
     if (crawlTimedOut) throw new Error('crawl timed out');
     res.write(`data: ${JSON.stringify({ phase: 'done', appId })}\n\n`);
@@ -15478,7 +15493,7 @@ app.post('/api/chat/understand', async (req, res) => {
       messages: [{ role: 'user', content: understandPrompt(q, text, ctx) }],
     }, { timeout: 15_000, maxRetries: 0 });
     const read = parseUnderstanding(q, (resp.content || []).find((b) => b.type === 'text')?.text, ctx);
-    res.json(read.action === 'unclear' ? unsure : read);
+    res.json(q === 'menu' ? keepOwnWords(read, text, ctx) : read);
   } catch (e) {
     console.warn('[chat-understand] failed:', String(e.message).slice(0, 120));
     res.json(unsure);
