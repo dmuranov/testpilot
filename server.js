@@ -19,7 +19,7 @@ import { wrongTotal } from './lib/cart-math.js';
 import { isBookingEntry } from './lib/booking-entry.js';
 import { lookInPage, chosenInPage, watchEscape, tryFresh, openFresh, uncover, stillThere } from './lib/sweep-look.js';
 import { confirmOne, confirmAll, notConfirmed } from './lib/sweep-confirm.js';
-import { HOW_TO_WORK, HOW_TO_JUDGE } from './lib/tester-guide.js';
+import { HOW_TO_WORK, HOW_TO_JUDGE, todayLine } from './lib/tester-guide.js';
 import { lookAt, clickAt, typeHere, removesBySight, NOTHING_THERE } from './lib/by-sight.js';
 import { loadRecipe, saveRecipe, shouldCaptureRun, isReplayableAction, replayStepHeld, stepIdentity, recipeKey, EMAIL_TOKEN, PASSWORD_TOKEN } from './routes/recipes.js';
 import { assertPublicUrl } from './routes/ssrf.js';
@@ -8350,6 +8350,7 @@ Below are screenshots of every page you learned during crawling. These are your 
 
     systemContent.push({ type: 'text', text: `
 TEST SCENARIO: ${scenario}
+${todayLine()}
 
 You will now execute this scenario step by step. For each step, tell me ONE action to perform.
 
