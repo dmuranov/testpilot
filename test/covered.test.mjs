@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { chromium } from 'playwright';
 import { uncover, coveredInPage, openFresh, stillThere } from '../lib/sweep-look.js';
+import { todayLine } from '../lib/tester-guide.js';
+import { stepCheckPrompt, goalCheckPrompt } from '../lib/ai-judge.js';
 import { wordsInPage, quoteIsReal, quoteMisses, oneTry, STYLES, tryPrompt } from '../lib/recheck.js';
 
 const KANBAN = `<h1>Our board with a few tasks</h1><button id=add onclick="s.style.display='block'">Add task</button><button id=card onclick="o.textContent='card opened'">Card one</button><p id=o></p>
@@ -89,4 +91,19 @@ test('an app that shows other content on every load: what stands there now, by i
   assert.deepEqual(await at('#a', 'Paint the wall'), { now: 'Fix the roof' });
   assert.equal(await at('#zz', 'Paint the wall'), 'gone');
   await p.close();
+});
+
+test('every tester and judge knows what day it is, also over the new year', () => {
+  assert.match(todayLine(new Date('2026-12-23T17:00:00Z')), /TODAY IS Wednesday,? 23 December 2026\. "Next month" is January 2027/);
+  assert.match(todayLine(new Date('2027-01-31T23:00:00Z')), /"Next month" is February 2027/);
+  for (const p of [tryPrompt({ scenario: 'x', claim: '', style: STYLES[0] }), stepCheckPrompt({ scenario: 'x' }), goalCheckPrompt({ scenario: 'x', steps: [] })]) assert.ok(p.includes(todayLine()));
+});
+
+test('a click into a box says how to write in it, and the same click twice is pointed out', async () => {
+  const asked = [], c = '{"do":"click","n":1}';
+  const r = await hotel([c, c, '{"do":"type","n":1,"text":"3"}', fin('WORKS', '3 persons')], asked);
+  assert.match(asked[1], /The cursor is in that box now.*"n":1/);
+  assert.doesNotMatch(asked[1], /in a row/);
+  assert.match(asked[2], /same thing 2 times in a row and nothing on the page changed/);
+  assert.equal(r.verdict, 'WORKS', 'typing replaced the 2');
 });
