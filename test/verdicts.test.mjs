@@ -112,12 +112,12 @@ test('a second look that crashes never leaves an unchecked bug behind', async ()
   assert.ok(r.summary.unsure);
 });
 
-test('a wrong sum needs no second look; a clean pass and a missing login get none', async () => {
+test('a wrong sum and a missing login get no second look; a clean pass only when it is switched off', async () => {
   const never = async () => { throw new Error('should not run'); };
   const sum = { ...bugRun(), bugs: [{ proven: true, cause: 'total_mismatch', description: 'x' }] };
   assert.equal((await settleRun({ result: sum, investigate: never })).changed, false);
   assert.equal(sum.bugs.length, 1);
-  assert.equal((await settleRun({ result: { status: 'completed', bugs: [], summary: {} }, investigate: never })).changed, false);
+  assert.equal((await settleRun({ result: { status: 'completed', bugs: [], summary: {} }, investigate: never, checkWorks: false })).changed, false);
   assert.equal((await settleRun({ result: { status: 'blocked', bugs: [], summary: {}, agentSummary: 'BLOCKED: this test needs a login and none was given' }, investigate: never })).changed, false);
 });
 
