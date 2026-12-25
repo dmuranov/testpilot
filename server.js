@@ -10872,7 +10872,9 @@ Then the JSON action object on the next line.`;
             if (img) { content.push({ type: 'text', text: `Screenshot after step ${s.step} (${s.action}):` }); content.push(img); }
           } catch {}
         }
-        content.push({ type: 'text', text: goalCheckPrompt({ scenario, steps: result.steps, stopBeforePay: credentials?.paymentMode === 'stop-before-pay' }) });
+        // The whole last page, not only the part on the screenshot.
+        const wholePage = credentials?.password ? String(lastPageText || '').split(credentials.password).join('••••') : lastPageText;
+        content.push({ type: 'text', text: goalCheckPrompt({ scenario, steps: result.steps, stopBeforePay: credentials?.paymentMode === 'stop-before-pay', pageText: wholePage }) });
         const resp = await withRetry(() => getClient(apiKey).messages.create({
           // Thinking off, as for every other Sonnet call here: with it on, the
           // first content block is the model's reasoning, not the JSON answer
@@ -11048,17 +11050,20 @@ Output structure (exact sections, max 220 words total):
     // ── SECOND TESTER (lib/recheck.js) ───────────────────────────────────
     // A problem is reported, and a run ends without a clear answer, only after
     // an independent tester did the customer's request again from a fresh page,
-    // up to 5 times. Skipped for a clean pass, for a sum that is simply wrong,
-    // and for a test that needs a login nobody gave.
+    // up to 5 times. Since 2026-12-25 a clean pass is checked the same way: "it
+    // works" needs a second tester who says so too (TESTPILOT_SECOND_LOOK=off
+    // stops only that). Skipped for a sum that is simply wrong, and for a test
+    // that needs a login nobody gave.
     if (process.env.TESTPILOT_RECHECK !== 'off') {
-      const spent0 = runUsage.getStore()?.weighted || 0;
+      const spent0 = runUsage.getStore()?.weighted || 0, began = Date.now();
       const payStop = credentials?.paymentMode === 'stop-before-pay';
       const PAY_STOP = 'This is the payment step. Stop here: reaching it is what the customer wants. Finish now with what the page shows.';
       const settled = await settleRun({
         result,
         say: (message) => { lastStepAt = Date.now(); emitStep(testId, { type: 'info', message }); },
-        investigate: (claim, onTry, { proof = false } = {}) => investigate({
-          proof, browser, storageState: loginState, startUrl: appKnowledge.url, scenario, claim, onTry, stopBeforePay: payStop, mayDelete: wantsDeletion,
+        checkWorks: process.env.TESTPILOT_SECOND_LOOK !== 'off',
+        investigate: (claim, onTry, { proof = false, secondLook = false } = {}) => investigate({
+          proof, secondLook, browser, storageState: loginState, startUrl: appKnowledge.url, scenario, claim, onTry, stopBeforePay: payStop, mayDelete: wantsDeletion,
           overBudget: () => freeSpendEurEstimate((runUsage.getStore()?.weighted || 0) - spent0) >= RECHECK_BUDGET_EUR,
           siteDown: () => checkSiteUp(context, appKnowledge.url).catch(() => null),
           // The same limits the first tester works under.
@@ -11097,6 +11102,11 @@ Output structure (exact sections, max 220 words total):
           },
         }),
       });
+      // What the second tester costs, so it can be measured.
+      if (result.recheck) {
+        result.recheck.costEur = +freeSpendEurEstimate((runUsage.getStore()?.weighted || 0) - spent0).toFixed(3);
+        result.recheck.seconds = Math.round((Date.now() - began) / 1000);
+      }
       if (settled.down) return reportSiteDown(settled.down);
       if (settled.changed) { bugs = result.bugs.length; syncDoneLine(); result.completedAt = new Date().toISOString(); }
     }

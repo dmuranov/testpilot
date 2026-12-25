@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import { chromium } from 'playwright';
-import { decide, investigate, oneTry, settleRun, sameProblem, claimHasProof, quotedWords, STYLES, act, listControls } from '../lib/recheck.js';
+import { decide, investigate, oneTry, settleRun, sameProblem, claimHasProof, quotedWords, STYLES, act, listControls, wordsInPage } from '../lib/recheck.js';
+import { HOW_TO_JUDGE } from '../lib/tester-guide.js';
 import { placeOf, lookAt, clickAt, typeHere } from '../lib/by-sight.js';
 import { assessScenario } from '../lib/scenario-words.js';
-import { framesText, readAround } from '../lib/deep-look.js';
+import { framesText, readAround, inFrames } from '../lib/deep-look.js';
 import { ticksInPage } from '../lib/page-truth.js';
 import { lookupHost } from '../routes/ssrf.js';
 
@@ -175,4 +176,24 @@ test('read gives rows that are scrolled out of sight; a list of its own can be s
   const b = await p.locator('div').boundingBox();
   const s = await act(p, { do: 'scroll', text: 'down', x: b.x + 20, y: b.y + 20 }, [], STYLES[0], { startUrl: base }); assert.ok(s.ok);
   assert.ok(await p.locator('div').evaluate((e) => e.scrollTop) > 50); await p.close();
+});
+
+test('one fault quoted in two pieces is still one fault', () => {
+  const A = "The validation_message field shows 'Invalid Value' after entering 8 characters 'abcdefgh' and clicking Check Input. The page should show \"Invalid Value\", but it does not.";
+  const B = 'validation_message field content for 8-character input \'abcdefgh\'. The page should show "Valid Value", but it does not.';
+  assert.ok(sameProblem(B, A, { quote: 'abcdefgh | Valid Value' }));
+  assert.ok(!sameProblem('The Clear button leaves the text abcdefgh', A, { quote: 'abcdefgh | Valid Value' }), 'another fault stays');
+});
+
+test('what a box inside a frame holds counts as seen; a password never does', async () => {
+  const p = await browser.newPage(); await p.goto(base + '/frame'); await p.waitForTimeout(300);
+  const f = p.frames().find((x) => x.url().endsWith('/grid'));
+  await f.locator('#q').fill('$30.00'); await f.locator('[type=password]').fill('geheim7');
+  const t = await framesText(p); assert.match(t, /\$30\.00/); assert.doesNotMatch(t, /geheim7/);
+  const w = await inFrames(p, wordsInPage); assert.match(w, /\$30\.00/); assert.doesNotMatch(w, /geheim7/);
+  await p.close();
+});
+
+test('the testers are told to try what should not be possible', () => {
+  assert.match(HOW_TO_JUDGE, /can NOT be done/); assert.match(HOW_TO_JUDGE, /How a button looks is not proof/);
 });

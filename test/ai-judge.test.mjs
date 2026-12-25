@@ -72,3 +72,13 @@ test('prompts carry the request, the steps and the stop-before-pay rule', () => 
   assert.doesNotMatch(goalCheckPrompt({ scenario: 'x', steps: [] }), /STOP before paying/);
   assert.match(stepCheckPrompt({ scenario: 'x', intent: 'open the Apple Juice product', target: 'Apple Juice' }), /open the Apple Juice product/);
 });
+
+// 2026-12-25, a shoe shop: sorted $33 ... $200 and then $62, reported as sorted.
+test('goal check: the judge gets the whole last page and is told to read a list to its end', () => {
+  const p = goalCheckPrompt({ scenario: 'Sort the shoes by price', steps: [], pageText: 'Air 1 $33.00\n\n\nAir 9 $200.00\nAir 10 $62.00' });
+  assert.match(p, /\$200\.00\nAir 10 \$62\.00/);
+  assert.match(p, /down to the last one/);
+  assert.doesNotMatch(p, /cut off/);
+  assert.match(goalCheckPrompt({ scenario: 'x', steps: [], pageText: 'a '.repeat(5000) }), /cut off/);
+  assert.doesNotMatch(goalCheckPrompt({ scenario: 'x', steps: [] }), /whole LAST page/);
+});
