@@ -607,13 +607,21 @@ async function welcomeBack(fromNav) {
   // test it?" and then did not understand "yes".)
   st.onLink = (v) => {
     const host = hostOf(/^https?:\/\//i.test(v) ? v : 'https://' + v).replace(/^www\./, '');
-    const known = st.apps.find((a) => hostOf(a.url).replace(/^www\./, '') === host);
+    const known = st.apps.find((a) => hostOf(a.url).replace(/^www\./, '') === host && sameAppPath(a.url, v));
     lockMenus();
     if (known) { me(v); return openApp(known); }
     resetApp();
     setReply(`<div class="row"><input id="in" type="url" value="${esc(v)}"><button onclick="gotUrl()">Send</button></div>`);
     return gotUrl();
   };
+}
+// Two apps can live on one address: name.github.io/calculator and
+// name.github.io/game. A test of the game started on the calculator (2026-12-24).
+// The same app: one of the links is the front page, or both start in the same folder.
+function sameAppPath(known, pasted) {
+  const first = (u) => { try { return new URL(/^https?:\/\//i.test(u) ? u : 'https://' + u).pathname.split('/').filter(Boolean)[0] || ''; } catch (e) { return ''; } };
+  const a = first(known).toLowerCase(), b = first(pasted).toLowerCase();
+  return !a || !b || a === b;
 }
 // Everything that belongs to one app, reset before another is opened or added.
 function resetApp() {
