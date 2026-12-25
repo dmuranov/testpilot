@@ -14,12 +14,13 @@ import { stepCheckPrompt, parseStepCheck, wantsStepCheck, goalCheckPrompt, parse
 import { investigate, newLines, settleRun } from './lib/recheck.js';
 import { checkSiteUp, looksDown } from './lib/site-down.js';
 import { appFolder, inFolder, makeRoamer, sendsFormInPage, refuseCookies, CONSENT_LABEL } from './lib/crawl-rules.js';
-import { withinReachInPage, pageStateInPage, boxHolds, confirmTyped, wantsEnterInPage, goingInCircles, followNewTab, byHint } from './lib/page-truth.js';
+import { withinReachInPage, pageStateInPage, ticksInPage,boxHolds, confirmTyped, wantsEnterInPage, goingInCircles, followNewTab, byHint } from './lib/page-truth.js';
 import { wrongTotal } from './lib/cart-math.js';
 import { isBookingEntry } from './lib/booking-entry.js';
 import { lookInPage, chosenInPage, watchEscape, tryFresh, openFresh, uncover, stillThere } from './lib/sweep-look.js';
 import { confirmOne, confirmAll, notConfirmed } from './lib/sweep-confirm.js';
 import { HOW_TO_WORK, HOW_TO_JUDGE, todayLine } from './lib/tester-guide.js';
+import { framesText, readAround } from './lib/deep-look.js';
 import { lookAt, clickAt, placeOf, typeHere, removesBySight, NOTHING_THERE } from './lib/by-sight.js';
 import { loadRecipe, saveRecipe, shouldCaptureRun, isReplayableAction, replayStepHeld, stepIdentity, recipeKey, EMAIL_TOKEN, PASSWORD_TOKEN } from './routes/recipes.js';
 import { assertPublicUrl } from './routes/ssrf.js';
@@ -7343,7 +7344,7 @@ function ourSideKind(msg) {
   return null;
 }
 // Step actions that change nothing in the client's app.
-const NO_EFFECT_ACTIONS = new Set(['navigate', 'login', 'scroll', 'scroll_to', 'verify', 'done']);
+const NO_EFFECT_ACTIONS = new Set(['navigate', 'login', 'scroll', 'scroll_to', 'read','verify', 'done']);
 const OUR_FAILURES_FILE = './our-failures.jsonl';
 const OUR_SIDE_MESSAGE = 'This run hit a problem on TestPilot\'s side, not in your app. It was not counted against you and we have logged it to fix. Please try again in a few minutes.';
 const ourFailureApps = new Map();   // signature → Map(appId → last seen ms)
@@ -7704,6 +7705,8 @@ function safeRegex(pattern) {
 // is actually displayed. Falls back to textContent if innerText is empty.
 async function visiblePageText(page) {
   const seen = (await page.innerText('body').catch(() => '')) || '';
+  const inFrames = await framesText(page);   // a demo or form inside a frame is part of what is seen
+  if (inFrames) return `${seen}\n${inFrames}`;
   return seen.trim() ? seen : ((await page.textContent('body').catch(() => '')) || '');
 }
 
@@ -7820,7 +7823,7 @@ async function evaluateStateAssertion(assert, page, diag) {
 // that distinction isn't lost even where it isn't shown. wentRed:null with
 // exempt:false covers the other non-applicable cases (unknown assert type,
 // invalid regex).
-const LOOK_ONLY_ACTIONS = new Set(['navigate', 'scroll', 'scroll_to', 'wait', 'hover', 'retry_hint']);
+const LOOK_ONLY_ACTIONS = new Set(['navigate', 'scroll', 'scroll_to', 'read','wait', 'hover', 'retry_hint']);
 // Errors every browser throws now and then that say nothing about the app.
 const BENIGN_PAGE_ERROR = /ResizeObserver|^Script error|AbortError|Load failed|Failed to fetch|NetworkError|ChunkLoadError|Loading chunk|extension:/i;
 // A verify whose check was already true before the action (see
@@ -7841,7 +7844,9 @@ async function hollowPass(page, pre, diag, check) {
   const sameText = (await visiblePageText(page)) === pre.text;
   const noCalls = (diag.apiCalls || []).length === (pre.apiCallCount || 0);
   const noNewTab = page.context().pages().length === (pre.tabCount || 1);   // a link that opens a new tab did something
-  if (sameUrl && sameText && noCalls && noNewTab) {
+  // Ticks and filled boxes are no text, but a customer sees them change.
+  const sameTicks = !pre.ticks || (await page.evaluate(ticksInPage).catch(() => pre.ticks)) === pre.ticks;
+  if (sameUrl && sameText && sameTicks && noCalls && noNewTab) {
     // The menu entry of the page already open, or the tab already selected,
     // rightly changes nothing. A placeholder link (href="#") is not that.
     const alreadyThere = await page.evaluate((t) => {
@@ -8380,6 +8385,7 @@ AVAILABLE ACTIONS (respond with ONLY one JSON object):
 {"action": "select_dropdown", "trigger": "exact dropdown trigger text", "value": "option to select"}
 {"action": "scroll", "direction": "down"} — one screen further, to look around
 {"action": "scroll_to", "text": "Aceptar presupuesto"} — when you know what you are looking for
+{"action": "read", "text": "words you see near it"} — gives you the text of the page around those words, also rows that are scrolled out of sight; use it for tables, long lists and sums
 {"action": "wait_save"}
 {"action": "verify", "check": "what to verify on screen"}
 {"action": "verify", "check": "what this proves", "assert": {"type":"url_matches","pattern":"regex, e.g. /orders/\\\\d+"}}
@@ -8766,7 +8772,7 @@ What is your first action?`,
       // of over-running. Only fires when scopeLimit was parsed (opt-in), so
       // uncapped scenarios are unaffected. verify/navigate/scroll/done exempt.
       if (scopeLimit && committedItems.size >= scopeLimit
-          && !['done', 'verify', 'navigate', 'scroll', 'scroll_to', 'wait_save'].includes(action.action)) {
+          && !['done', 'verify', 'navigate', 'scroll', 'scroll_to', 'read', 'wait_save'].includes(action.action)) {
         action = { action: 'done', summary: `Completed the requested ${scopeLimit} item(s) (${[...committedItems].join(', ')}) and stopped as instructed — did not act on additional items.` };
       }
 
@@ -8811,6 +8817,7 @@ What is your first action?`,
           action: action.action,
           url: page.url(),
           text: await visiblePageText(page),
+          ticks: await page.evaluate(ticksInPage).catch(() => null),
           apiCallCount: diag.apiCalls.length,
           pageErrorCount: diag.pageErrors.length,
           tabCount: page.context().pages().length,
@@ -9025,7 +9032,7 @@ What is your first action?`,
             
             // Everything a customer could notice, so a click that changes
             // NOTHING can be told apart from one that did something small.
-            const domSignature = () => page.evaluate(pageStateInPage).catch(() => null);
+            const domSignature = async () => { const s = await page.evaluate(pageStateInPage).catch(() => null); return s && s + await framesText(page); };
             const sigBefore = await domSignature();
             const lastCallBefore = diag.apiCalls[diag.apiCalls.length - 1];   // the list is capped, so its length proves nothing
             const tabsBefore = context.pages().length;
@@ -9056,7 +9063,8 @@ What is your first action?`,
               // repeat a no-op until the run is killed.
               if (!navigated) {
                 const sigAfter = await domSignature();
-                if (sigBefore && sigAfter && sigBefore === sigAfter) {
+                if (action.at?.field && action.at.inFrame) outcome += '. The cursor is in that box now; write with "type"';
+                else if (sigBefore && sigAfter && sigBefore === sigAfter) {
                   const tg = action.at ? { ok: false, toggles: [] } : await clickToggleByName(page, action.target);
                   if (tg.ok && tg.now !== null && tg.was !== tg.now) {
                     outcome = `Clicked "${action.target}" but the page did not change — that text is a label, not the control. Toggled the ${tg.kind} belonging to that row instead → now ${tg.now ? 'CHECKED' : 'UNCHECKED'}`;
@@ -9326,6 +9334,14 @@ What is your first action?`,
             usedSight = true;
             const value = String(action.value ?? action.text ?? '');
             const t = await typeHere(page, value, { allowPassword: !!credentials?.password && value === credentials.password });
+            outcome = t.said;
+            if (!t.ok) status = 'retry';
+            break;
+          }
+
+          // The words of a table or list, also those outside the screenshot.
+          case 'read': {
+            const t = await readAround(page, action.text || action.target);
             outcome = t.said;
             if (!t.ok) status = 'retry';
             break;

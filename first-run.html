@@ -607,12 +607,25 @@ async function welcomeBack(fromNav) {
   // test it?" and then did not understand "yes".)
   st.onLink = (v) => {
     const host = hostOf(/^https?:\/\//i.test(v) ? v : 'https://' + v).replace(/^www\./, '');
-    const known = st.apps.find((a) => hostOf(a.url).replace(/^www\./, '') === host && sameAppPath(a.url, v));
+    const mine = st.apps.filter((a) => hostOf(a.url).replace(/^www\./, '') === host && sameAppPath(a.url, v));
+    const known = mine.find((a) => sameAppPath(v, a.url) && new URL(a.url).pathname !== '/') || mine[0];
     lockMenus();
-    if (known) { me(v); return openApp(known); }
-    resetApp();
-    setReply(`<div class="row"><input id="in" type="url" value="${esc(v)}"><button onclick="gotUrl()">Send</button></div>`);
-    return gotUrl();
+    const fresh = () => {
+      resetApp();
+      setReply(`<div class="row"><input id="in" type="url" value="${esc(v)}"><button onclick="gotUrl()">Send</button></div>`);
+      return gotUrl();
+    };
+    if (!known) return fresh();
+    me(v);
+    // The front page of this address is known, the link leads deeper: only the
+    // customer knows if that is the same app. A shoe shop was once tested as the
+    // bank that lives at the same address (2026-12-25).
+    const path = (u) => { try { return new URL(/^https?:\/\//i.test(u) ? u : 'https://' + u).pathname.split('/').filter(Boolean).length; } catch (e) { return 0; } };
+    if (path(v) && !path(known.url)) return menu(`<p>I already know <b>${esc(hostOf(known.url))}</b>. Is this page part of that app?</p>`, [
+      { label: 'Yes, the same app', desc: 'I can start right away.', act: () => openApp(known) },
+      { label: 'No, a different app', desc: 'I look around there first.', act: fresh },
+    ]);
+    return openApp(known);
   };
 }
 // Two apps can live on one address: name.github.io/calculator and
