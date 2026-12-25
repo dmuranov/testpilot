@@ -48,6 +48,16 @@ export function isBlockedHostname(host) {
   return false;
 }
 
+// One failed lookup is not proof that a site does not exist: on 2026-12-24 a site
+// that was up could not be found for a moment, and the whole test ended there.
+export async function lookupHost(host, { lookup = (h) => dns.lookup(h, { all: true }), waits = [600, 2000] } = {}) {
+  for (let i = 0; ; i++) {
+    try { const a = await lookup(host); if (a.length) return a; } catch {}
+    if (i >= waits.length) return [];
+    await new Promise((r) => setTimeout(r, waits[i]));
+  }
+}
+
 // Full async check: scheme + hostname blocklist + DNS-resolved IP ranges.
 // Returns { ok: true } or { ok: false, error }.
 export async function assertPublicUrl(rawUrl) {
@@ -67,9 +77,7 @@ export async function assertPublicUrl(rawUrl) {
   if (net.isIP(host)) {
     return isBlockedIp(host) ? { ok: false, error: 'That address is not allowed (private/loopback/metadata).' } : { ok: true };
   }
-  let addrs = [];
-  try { addrs = await dns.lookup(host, { all: true }); }
-  catch { return { ok: false, error: 'Could not resolve host.' }; }
+  const addrs = await lookupHost(host);
   if (!addrs.length) return { ok: false, error: 'Could not resolve host.' };
   for (const { address } of addrs) {
     if (isBlockedIp(address)) return { ok: false, error: 'That host resolves to a private/internal address and is not allowed.' };

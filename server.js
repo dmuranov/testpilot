@@ -20,14 +20,14 @@ import { isBookingEntry } from './lib/booking-entry.js';
 import { lookInPage, chosenInPage, watchEscape, tryFresh, openFresh, uncover, stillThere } from './lib/sweep-look.js';
 import { confirmOne, confirmAll, notConfirmed } from './lib/sweep-confirm.js';
 import { HOW_TO_WORK, HOW_TO_JUDGE, todayLine } from './lib/tester-guide.js';
-import { lookAt, clickAt, typeHere, removesBySight, NOTHING_THERE } from './lib/by-sight.js';
+import { lookAt, clickAt, placeOf, typeHere, removesBySight, NOTHING_THERE } from './lib/by-sight.js';
 import { loadRecipe, saveRecipe, shouldCaptureRun, isReplayableAction, replayStepHeld, stepIdentity, recipeKey, EMAIL_TOKEN, PASSWORD_TOKEN } from './routes/recipes.js';
 import { assertPublicUrl } from './routes/ssrf.js';
 import { alertOnboardingIssue, watchOnboarding, onOnboardingFailure, isInternal as isInternalEmail } from './lib/onboarding-alert.js';
 import { RUN_MODE, isInternalAddress } from './lib/local-run.js';
 import { matchesText } from './lib/text-match.js';
 import { quickRead, looksLikeFlow, keepOwnWords,understandPrompt, parseUnderstanding, appDigest, scenarioPrompt, parseScenario, makeLimiter } from './lib/chat-understand.js';
-import { userScenarioWords, FREE_RUN_WORD_LIMIT } from './lib/scenario-words.js';
+import { userScenarioWords, FREE_RUN_WORD_LIMIT, assessScenario } from './lib/scenario-words.js';
 import { sendResend, canSend } from './lib/resend.js';
 import { createFreeRunAllowance } from './lib/free-runs.js';
 import { auditLinks } from './routes/link-audit.js';
@@ -5492,6 +5492,15 @@ async function crawlApp(appId, url, credentials, description, apiKey, onProgress
     const folder = appFolder(url, page.url());
     const mayOpen = makeRoamer(folder);
     const crawlStartTime = Date.now();
+    // Open a page and wait until it is quiet. Some sites never are (a chat, a map,
+    // tracking): each page then took the full 15 seconds, and a first look over 5
+    // minutes (candymapper.com, 2026-12-24). Two of those, and the wait is short.
+    let neverQuiet = 0;
+    async function openQuiet(url, timeout) {
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+      await page.waitForLoadState('load', { timeout: 6000 }).catch(() => {});
+      await page.waitForLoadState('networkidle', { timeout: neverQuiet >= 2 ? 1500 : 8000 }).catch(() => { neverQuiet++; });
+    }
     const crawledPaths = new Set();
     const triedActions = new Set();
     const failedActions = new Set();
@@ -6025,12 +6034,18 @@ App description: ${appKnowledge.description || '(none)'}`;
       });
 
       // ── EXPLORE EACH ITEM ──────────────────────────────────
+      // The same limit as the second round below: the buttons most likely to lead
+      // somewhere come first. Blog articles had 24 share and copy buttons each
+      // (qaplayground.com, 2026-12-24) and used up the time for the real pages.
+      const maxButtons = depth === 0 ? 15 : 8;
+      let buttonsTried = 0;
       for (const item of unique) {
         if (crawledPaths.size >= MAX_PAGES || isCrawlExpired()) break;
+        if (item.type === 'button' && ++buttonsTried > maxButtons) break;   // links come first in the list
 
         // Ensure we're on the right page
         if (routeKey(page.url()) !== currentPath) {
-          await page.goto(`${baseUrl}${currentPath}`, { waitUntil: 'networkidle', timeout: 12000 }).catch(() => {});
+          await openQuiet(`${baseUrl}${currentPath}`, 12000).catch(() => {});
           await page.waitForTimeout(1000);
         }
 
@@ -6039,7 +6054,7 @@ App description: ${appKnowledge.description || '(none)'}`;
             if (crawledPaths.has(routeKey(item.href)) || !mayOpen(routeKey(item.href))) continue;
             onProgress?.({ phase: 'crawl', message: `${indent}  🔗 ${item.text}` });
             currentCrawlPath = routeKey(toAbsolute(item.href)); // before navigating — see initial-goto comment
-            await page.goto(toAbsolute(item.href), { waitUntil: 'networkidle', timeout: 15000 }).catch(() => {});
+            await openQuiet(toAbsolute(item.href), 15000).catch(() => {});
             await page.waitForTimeout(1200);
             const arrived = routeKey(page.url());
             if (!crawledPaths.has(arrived)) {
@@ -6089,8 +6104,8 @@ App description: ${appKnowledge.description || '(none)'}`;
               const newButtons = updatedKnow.buttons.filter(nb =>
                 !pageKnow.buttons.some(ob => ob.label === nb.label)
               );
-              for (const nb of newButtons) {
-                if (crawledPaths.size >= MAX_PAGES) break;
+              for (const nb of newButtons.slice(0, maxButtons)) {
+                if (crawledPaths.size >= MAX_PAGES || isCrawlExpired()) break;
                 if (nb.disabled || nb.label.length < 2) continue;
                 if (/delete|remove|logout|sign.?out|salir|exit|sortir|abmelden|ausloggen|esci|uitloggen|sair|wyloguj/i.test(nb.label)) continue;
 
@@ -6100,7 +6115,7 @@ App description: ${appKnowledge.description || '(none)'}`;
                 }
                 // Return after each new button exploration
                 if (routeKey(page.url()) !== currentPath) {
-                  await page.goto(`${baseUrl}${currentPath}`, { waitUntil: 'networkidle', timeout: 12000 }).catch(() => {});
+                  await openQuiet(`${baseUrl}${currentPath}`, 12000).catch(() => {});
                   await page.waitForTimeout(1000);
                 }
               }
@@ -6110,13 +6125,13 @@ App description: ${appKnowledge.description || '(none)'}`;
 
           // Return to this page
           if (routeKey(page.url()) !== currentPath) {
-            await page.goto(`${baseUrl}${currentPath}`, { waitUntil: 'networkidle', timeout: 12000 }).catch(() => {});
+            await openQuiet(`${baseUrl}${currentPath}`, 12000).catch(() => {});
             await page.waitForTimeout(1000);
           }
         } catch (e) {
           onProgress?.({ phase: 'crawl', message: `${indent}  ⚠️ "${item.text}": ${e.message.substring(0, 40)}` });
           try {
-            await page.goto(`${baseUrl}${currentPath}`, { waitUntil: 'networkidle', timeout: 12000 }).catch(() => {});
+            await openQuiet(`${baseUrl}${currentPath}`, 12000).catch(() => {});
             await page.waitForTimeout(1000);
           } catch {}
         }
@@ -6351,7 +6366,7 @@ App description: ${appKnowledge.description || '(none)'}`;
 
         if (info.kind === 'href') {
           currentCrawlPath = routeKey(toAbsolute(info.href)); // set before navigating — see the initial-goto comment above
-          await page.goto(toAbsolute(info.href), { waitUntil: 'networkidle', timeout: 15000 }).catch(() => {});
+          await openQuiet(toAbsolute(info.href), 15000).catch(() => {});
           await page.waitForTimeout(1500);
           arrivedPath = routeKey(page.url());
 
@@ -6359,7 +6374,7 @@ App description: ${appKnowledge.description || '(none)'}`;
           if (arrivedPath.includes('login')) {
             onProgress?.({ phase: 'crawl', message: `  ⚠️ Redirected to login — re-authenticating...` });
             await visionLogin(page, credentials, apiKey);
-            await page.goto(toAbsolute(info.href), { waitUntil: 'networkidle', timeout: 15000 }).catch(() => {});
+            await openQuiet(toAbsolute(info.href), 15000).catch(() => {});
             await page.waitForTimeout(1500);
             arrivedPath = routeKey(page.url());
           }
@@ -6516,7 +6531,7 @@ App description: ${appKnowledge.description || '(none)'}`;
 
       try {
         currentCrawlPath = sectionPath;
-        await page.goto(`${baseUrl}${sectionPath}`, { waitUntil: 'networkidle', timeout: 15000 }).catch(() => {});
+        await openQuiet(`${baseUrl}${sectionPath}`, 15000).catch(() => {});
         await page.waitForTimeout(1500);
         // Some banners reappear on new page loads — dismiss again per section.
         await dismissOverlays(page);
@@ -6524,7 +6539,7 @@ App description: ${appKnowledge.description || '(none)'}`;
         // Re-login if needed
         if (page.url().includes('login')) {
           await visionLogin(page, credentials, apiKey);
-          await page.goto(`${baseUrl}${sectionPath}`, { waitUntil: 'networkidle', timeout: 15000 }).catch(() => {});
+          await openQuiet(`${baseUrl}${sectionPath}`, 15000).catch(() => {});
           await page.waitForTimeout(1500);
         }
 
@@ -6697,7 +6712,7 @@ App description: ${appKnowledge.description || '(none)'}`;
 
               // Return to sub-page
               if (!page.url().includes(obs.path)) {
-                await page.goto(`${baseUrl}${obs.path}`, { waitUntil: 'networkidle', timeout: 10000 }).catch(() => {});
+                await openQuiet(`${baseUrl}${obs.path}`, 10000).catch(() => {});
                 await page.waitForTimeout(1000);
               }
             }
@@ -6707,7 +6722,7 @@ App description: ${appKnowledge.description || '(none)'}`;
 
           // Return to section page
           if (new URL(page.url()).pathname !== sectionPath) {
-            await page.goto(`${baseUrl}${sectionPath}`, { waitUntil: 'networkidle', timeout: 10000 }).catch(() => {});
+            await openQuiet(`${baseUrl}${sectionPath}`, 10000).catch(() => {});
             await page.waitForTimeout(1000);
           }
         }
@@ -6749,13 +6764,13 @@ App description: ${appKnowledge.description || '(none)'}`;
       onProgress?.({ phase: 'crawl', message: `  📋 Sampling detail view: "${sample.text}" on ${sectionName}` });
 
       try {
-        await page.goto(`${baseUrl}${listPath}`, { waitUntil: 'networkidle', timeout: 12000 }).catch(() => {});
+        await openQuiet(`${baseUrl}${listPath}`, 12000).catch(() => {});
         await page.waitForTimeout(1500);
 
         // Re-login if needed
         if (page.url().includes('login')) {
           await visionLogin(page, credentials, apiKey);
-          await page.goto(`${baseUrl}${listPath}`, { waitUntil: 'networkidle', timeout: 12000 }).catch(() => {});
+          await openQuiet(`${baseUrl}${listPath}`, 12000).catch(() => {});
           await page.waitForTimeout(1500);
         }
 
@@ -8358,6 +8373,7 @@ AVAILABLE ACTIONS (respond with ONLY one JSON object):
 {"action": "navigate", "url": "/path"}
 {"action": "click", "target": "exact visible text from screenshots"}
 {"action": "click_at", "x": 640, "y": 212, "what": "the X beside the subtask"} — click a position on the CURRENT screenshot, in pixels from its top left corner; for anything you see that has no name, or that click does not find
+{"action": "double_click", "target": "exact visible text"} — or "x" and "y" instead of "target"; when the scenario asks for a double click or the page says so
 {"action": "type", "value": "text"} — types where the cursor is, after you clicked a box with click_at
 {"action": "fill", "field": "exact field id or placeholder from screenshots", "value": "text to enter"}
 {"action": "fill_form", "fills": [{"field": "Name", "value": "Jane"}, {"field": "Email", "value": "j@x.com"}], "then_click": "Save"} — BATCH fill multiple fields + optional commit click in ONE turn. Use whenever you see a form (multiple inputs grouped together with a save/submit button) — look at the screenshot and the visible Buttons / Fields list, decide which inputs belong to the current form/row, which button commits or extends it, and include them in one fill_form. For line-item forms (description + quantity + price per row): fill ALL fields of one row in one fill_form, then set then_click to either the add-row button (to start the next row) or the save button (if it is the last row). You decide based on what is on screen — the system does not classify buttons for you. Skip auto-calculated fields (margins, totals — they compute from others).
@@ -8735,6 +8751,14 @@ What is your first action?`,
         usedSight = true;
         action = { action: 'click', target: under?.name || what || 'something without a name', at: under || { missing: true }, what };
       }
+      // So does a double click, wherever it was asked for: by name or by position.
+      if (action.action === 'double_click') {
+        const asked = String(action.target || action.what || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+        const spot = action.x !== undefined && action.y !== undefined ? action : await placeOf(page, asked);
+        const under = spot ? await lookAt(page, spot.x, spot.y) : null;
+        usedSight = true;
+        action = { action: 'click', target: under?.name || asked || 'something without a name', at: under || { missing: true, byName: !spot }, what: asked, double: true };
+      }
 
       // SCOPE GUARD: if the scenario capped the count and we've already acted
       // on that many DISTINCT items, convert this state-changing action into a
@@ -8811,7 +8835,7 @@ What is your first action?`,
           }
 
           case 'click': {
-            if (action.at?.missing) { outcome = NOTHING_THERE; status = 'retry'; break; }
+            if (action.at?.missing) { outcome = action.at.byName ? `Could not find "${action.target}" by its name. If you see it on the screenshot, use double_click with its "x" and "y".` : NOTHING_THERE; status = 'retry'; break; }
             const stopped = await hardStop(action.target, { under: action.at, what: action.what });
             if (stopped) { outcome = stopped; status = 'retry'; needsReflection = true; break; }
             // FILE-UPLOAD INTENT (G2): a native <input type="file"> renders as
@@ -9008,7 +9032,7 @@ What is your first action?`,
 
             let clickResult;
             if (action.at) {
-              const k = await clickAt(page, action.at, { mayDelete: wantsDeletion });
+              const k = await clickAt(page, action.at, { mayDelete: wantsDeletion, double: !!action.double });
               if (k.deleting) {
                 outcome = `BLOCKED — refusing to click "${action.target}": it DESTROYS data in a real app (it tried to delete something, and that was stopped before it was sent). Go on with something else.`;
                 status = 'retry'; needsReflection = true;
@@ -9023,7 +9047,7 @@ What is your first action?`,
               const navigated = clickResult.navigated || !!newTab || page.url() !== urlBefore;
               outcome = navigated
                 ? `Clicked "${action.target}" → ${newTab ? 'it opened in a new tab, now on' : 'navigated to'} ${page.url()}`
-                : `Clicked "${action.target}"${action.at ? ` at ${action.at.x},${action.at.y}${action.at.disabled ? ' (it is switched off)' : ''}` : ''}`;
+                : `${action.double ? 'Double-clicked' : 'Clicked'} "${action.target}"${action.at ?` at ${action.at.x},${action.at.y}${action.at.disabled ? ' (it is switched off)' : ''}` : ''}`;
 
               // The click resolved but achieved nothing. The classic cause is a
               // <label> with no `for` sitting next to the real control — click
@@ -11017,8 +11041,8 @@ Output structure (exact sections, max 220 words total):
       const settled = await settleRun({
         result,
         say: (message) => { lastStepAt = Date.now(); emitStep(testId, { type: 'info', message }); },
-        investigate: (claim, onTry) => investigate({
-          browser, storageState: loginState, startUrl: appKnowledge.url, scenario, claim, onTry, stopBeforePay: payStop, mayDelete: wantsDeletion,
+        investigate: (claim, onTry, { proof = false } = {}) => investigate({
+          proof, browser, storageState: loginState, startUrl: appKnowledge.url, scenario, claim, onTry, stopBeforePay: payStop, mayDelete: wantsDeletion,
           overBudget: () => freeSpendEurEstimate((runUsage.getStore()?.weighted || 0) - spent0) >= RECHECK_BUDGET_EUR,
           siteDown: () => checkSiteUp(context, appKnowledge.url).catch(() => null),
           // The same limits the first tester works under.
@@ -11664,17 +11688,7 @@ app.delete('/api/apps/:appId/cleanup', (req, res) => {
 // ends. "Click every button" asserts nothing: the agent cannot finish it, so
 // it explores until the budget dies and the user is told nothing — having
 // spent a run. Catch that before anything is charged.
-function assessScenario(raw) {
-  const s = String(raw || '').split('(Repeatable run:')[0].trim();
-  const words = s.split(/\s+/).filter(Boolean);
-  if (words.length < 4) return { ok: false, reason: 'too_short' };
-  // Sweep instructions: "click every button", "test everything", "all screens".
-  const sweep = /\b(click|press|tap|test|try|check|explore)\s+(on\s+)?(every|all|each)\b|\bevery\s+(button|bottom|workflow|page|link|screen|feature|form)\b|\btest\s+(everything|all)\b|\ball\s+(the\s+)?(buttons|bottoms|workflows|pages|links|screens)\b/i.test(s);
-  // Any stated outcome — an assertion, or a sequence that ends somewhere.
-  const hasGoal = /\b(verify|verif|check that|confirm|ensure|expect|should|assert|appears?|shows?|displays?|listed|visible|created|saved|updated|deleted|receives?|redirects?)\b/i.test(s);
-  if (sweep && !hasGoal) return { ok: false, reason: 'no_goal' };
-  return { ok: true };
-}
+// assessScenario lives in lib/scenario-words.js.
 
 // Ground the advice in THIS app so the rewrite is obvious.
 function scenarioSuggestion(appId) {
