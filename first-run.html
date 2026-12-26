@@ -707,7 +707,7 @@ async function saveLogin(yes) {
 // ── the Claude key, asked once ────────────────────────────
 function askKey(next) {
   st.afterKey = next;
-  say('<p>Paste your Claude API key (it starts with <code>sk-ant-</code>). Your tests run on it, so you pay Anthropic directly: a typical test costs €0.10–€0.50. Tip: set a monthly limit at console.anthropic.com.</p>');
+  say('<p>Paste your Claude API key (it starts with <code>sk-ant-</code>). Your tests run on it, so you pay Anthropic directly: a typical test costs €0.15–€1.10, about €0.55 on average. Tip: set a monthly limit at console.anthropic.com.</p>');
   setReply(`<div class="row"><input id="key" type="password" name="tp-claude-key" autocomplete="new-password" placeholder="sk-ant-…" onkeydown="if(event.key==='Enter')gotKey()"><button onclick="gotKey()">Save</button></div>
     <div class="muted">Kept in this browser only. Get one at <a href="https://console.anthropic.com/settings/keys" target="_blank" style="color:#c8f040">console.anthropic.com</a>.</div>`);
 }
@@ -1391,7 +1391,7 @@ async function keepWatching() {
 function upsell(moreFixes) {
   say(`<p>${moreFixes ? 'Want the fixes for the other problems, and a retest once you have applied them?' : 'Want me to keep testing as you build?'}</p>
     <div class="plan"><b>€15</b><span class="muted"> /month + VAT</span>
-      <div class="muted" style="margin-top:4px">Unlimited apps and test runs · a fix prompt for every problem · retest while you fix · keep watching. You connect your own Claude API key (a typical test costs €0.10–€0.50).</div></div>`);
+      <div class="muted" style="margin-top:4px">Unlimited apps and test runs · a fix prompt for every problem · retest while you fix · keep watching. You connect your own Claude API key (a typical test costs €0.15–€1.10, about €0.55 on average).</div></div>`);
   setReply(`<div class="row"><button onclick="checkout()">Get the €15 plan</button><button class="ghost" onclick="showChoices()">Test something else</button></div>`);
 }
 async function checkout() {

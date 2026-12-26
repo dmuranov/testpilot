@@ -27,6 +27,7 @@ import { assertPublicUrl } from './routes/ssrf.js';
 import { alertOnboardingIssue, watchOnboarding, onOnboardingFailure, isInternal as isInternalEmail } from './lib/onboarding-alert.js';
 import { RUN_MODE, isInternalAddress } from './lib/local-run.js';
 import { matchesText } from './lib/text-match.js';
+import { dropHalfEmoji } from './lib/whole-text.js';
 import { quickRead, looksLikeFlow, keepOwnWords,understandPrompt, parseUnderstanding, appDigest, scenarioPrompt, parseScenario, makeLimiter } from './lib/chat-understand.js';
 import { userScenarioWords, FREE_RUN_WORD_LIMIT, assessScenario } from './lib/scenario-words.js';
 import { sendResend, canSend } from './lib/resend.js';
@@ -707,7 +708,7 @@ function wrapClientWithUsageTally(client, isSupportKey = false) {
     get(target, prop, receiver) {
       if (prop === 'create') {
         return async function (...args) {
-          const response = await target.create.apply(target, args);
+          const response = await target.create.apply(target, dropHalfEmoji(args));
           const usage = response?.usage;
           if (usage) {
             const weighted = (usage.input_tokens || 0)
@@ -15318,7 +15319,7 @@ async function finishSupportTicket(res, { description, email, plan }) {
       const client = new Anthropic({ apiKey: process.env.ANTHROPIC_SUPPORT_KEY || '' });
       let claudeDiagnosis = 'Claude diagnosis unavailable — API key not configured for support.';
       try {
-        const diagnosis = await client.messages.create({
+        const diagnosis = await client.messages.create(dropHalfEmoji({
           // Support pre-diagnosis is a structured one-shot — Haiku is plenty
           // and ~5× cheaper. The Anthropic key on this path is your support
           // key, so cost matters more than for BYOK calls.
@@ -15341,8 +15342,8 @@ User: ${email} (plan: ${plan})
 Issue: ${description}
 
 Respond in plain text, no markdown.` }]
-        });
-        claudeDiagnosis = diagnosis.content[0].text;
+        }));
+        claudeDiagnosis =diagnosis.content[0].text;
       } catch (e) {
         claudeDiagnosis = `Claude diagnosis failed: ${e.message}`;
       }
